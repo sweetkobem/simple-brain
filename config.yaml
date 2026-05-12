@@ -1,0 +1,98 @@
+# Brain Config — edit this file to customize your brain
+
+server:
+  port: 8080
+  name: "brain"
+
+database:
+  path: "./brain.db"
+
+crawler:
+  max_depth: 2             # how deep to follow links on a website
+  max_pages: 30            # max pages per crawl job
+  timeout_seconds: 30
+  chunk_size: 400          # words per memory chunk
+  chunk_overlap: 50        # overlap between chunks (helps search)
+  user_agent: "Brain/1.0"
+
+memory:
+  top_k: 5                 # how many results to return per search
+
+# Vector / Semantic search (optional — requires Ollama running locally)
+# Set enabled: true and run: ollama pull nomic-embed-text
+# Then restart brain — new memories will be embedded automatically.
+vector:
+  enabled: false
+  ollama_url: "http://localhost:11434"
+  model: "nomic-embed-text"
+  dimensions: 768
+  background_reembed: true      # auto-embed new memories while brain is running
+  reembed_interval_minutes: 5   # how often to check for un-embedded memories
+
+# Short-term memory session TTL
+session:
+  ttl_days: 7
+
+# Search tuning — adjust to taste
+search:
+  recency_weight: 0.3       # 0 = ignore age, higher = prefer newer memories
+  popularity_weight: 0.2    # 0 = ignore hits, higher = prefer frequently recalled
+  tag_boost_factor: 1.5     # score multiplier for boosted tags (1.0 = no boost)
+  boosted_tags:
+    - "important"
+    - "decision"
+    - "architecture"
+    - "todo"
+  decay_lambda: 0.003         # base decay: half-life ~230 days (facts/docs)
+  decay_lambda_boosted: 0.008 # faster decay for decisions/todos: half-life ~87 days
+
+# Cross-brain federation: fan out recall() to peer brains and re-rank with RRF
+# federation:
+#   peers:
+#     - "http://localhost:8081"   # e.g. another brain instance
+#   timeout_ms: 500               # per-peer timeout; peers that miss it are skipped
+
+# ---- Auto-Episode Detection (optional LLM upgrade) -------------------------
+# By default, brain uses regex patterns to auto-detect episodes (bugs, decisions,
+# discoveries) when you call remember(). No extra model needed.
+#
+# To upgrade to LLM-based classification (better accuracy + entity extraction):
+#   1. Install Ollama:     https://ollama.com  (or: brew install --cask ollama)
+#   2. Pull the model:     ollama pull phi3:mini   (~2.2 GB, one-time download)
+#   3. Uncomment the episode block below and restart brain
+#
+# episode:
+#   mode: "regex+llm"   # regex first, phi3:mini for edge cases (recommended)
+#   # mode: "regex"     # regex only — no extra model needed
+#   # mode: "llm"       # full LLM — best entity extraction, slowest
+#   # mode: "none"      # disable auto-episode detection entirely
+#   model: "phi3:mini"
+#   ollama_url: "http://localhost:11434"
+
+#  Scheduler Jobs — Add your own RSS feeds and URLs here
+#
+#  type: "rss"  → RSS/Atom feed (just content, no link following)
+#  type: "url"  → Website (follows links up to max_depth)
+#
+#  cron format: "minute hour day month weekday"
+#    "0 * * * *"     every hour
+#    "0 6 * * *"     daily at 6am
+#    "*/30 * * * *"  every 30 minutes
+#    "0 8 * * 1"     every Monday at 8am
+
+scheduler:
+  jobs:
+    - name: "hacker_news"
+      type: "rss"
+      url: "https://news.ycombinator.com/rss"
+      cron: "0 7 * * *"
+      enabled: true
+      tags: ["news", "tech"]
+
+    - name: "go_blog"
+      type: "url"
+      url: "https://go.dev/blog/"
+      cron: "0 8 * * 1"    # every Monday at 8am
+      enabled: true
+      depth: 1
+      tags: ["golang", "docs"]
