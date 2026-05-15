@@ -169,6 +169,11 @@ if [ "$(printf '%s\n' "$REQUIRED" "$GO_VERSION" | sort -V | head -n1)" != "$REQU
 fi
 info "Go $GO_VERSION found"
 
+# ---- Project paths (set early — used by Ollama config and CLAUDE.md sections) --
+BRAIN_PATH="$(pwd)/brain"
+CONFIG_PATH="$(pwd)/config.yaml"
+PROJECT_ROOT="$(cd .. && pwd)"
+
 # ---- Build ------------------------------------------------------------------
 echo ""
 step "Building brain binary..."
@@ -258,11 +263,6 @@ if [ "$OLLAMA_READY" = "true" ]; then
   fi
 fi
 
-# ---- Project paths ----------------------------------------------------------
-BRAIN_PATH="$(pwd)/brain"
-CONFIG_PATH="$(pwd)/config.yaml"
-PROJECT_ROOT="$(cd .. && pwd)"
-
 # ---- Project .mcp.json ------------------------------------------------------
 echo ""
 step "Setting up Claude Code MCP config (.mcp.json)..."
@@ -343,8 +343,19 @@ if [ -f "$CLAUDE_MD" ]; then
   if grep -q "brain_status\|recall()" "$CLAUDE_MD" 2>/dev/null; then
     warn "CLAUDE.md already has brain rules — skipping"
   else
-    echo "$BRAIN_RULES" >> "$CLAUDE_MD"
-    info "Brain rules appended to $CLAUDE_MD"
+    echo ""
+    echo "   An existing CLAUDE.md was found at $CLAUDE_MD"
+    echo "   Brain needs to add its usage rules to this file."
+    echo "   Your existing content will NOT be removed — rules are appended at the end."
+    echo ""
+    read -r -p "   Append brain rules to existing CLAUDE.md? [Y/n] " REPLY_CLAUDE
+    REPLY_CLAUDE="${REPLY_CLAUDE:-Y}"
+    if [[ "$REPLY_CLAUDE" =~ ^[Yy]$ ]]; then
+      echo "$BRAIN_RULES" >> "$CLAUDE_MD"
+      info "Brain rules appended to $CLAUDE_MD"
+    else
+      warn "Skipping CLAUDE.md — add brain rules manually (see README.md)"
+    fi
   fi
 else
   echo "$BRAIN_RULES" > "$CLAUDE_MD"
