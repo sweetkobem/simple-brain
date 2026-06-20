@@ -1,4 +1,6 @@
-# Brain Config — edit this file to customize your brain
+# ============================================================
+#  Brain Config — edit this file to customize your brain
+# ============================================================
 
 server:
   port: 8080
@@ -21,6 +23,7 @@ memory:
 # Vector / Semantic search (optional — requires Ollama running locally)
 # Set enabled: true and run: ollama pull nomic-embed-text
 # Then restart brain — new memories will be embedded automatically.
+# Existing memories won't have embeddings until re-ingested or re-remembered.
 vector:
   enabled: false
   ollama_url: "http://localhost:11434"
@@ -58,18 +61,107 @@ search:
 #
 # To upgrade to LLM-based classification (better accuracy + entity extraction):
 #   1. Install Ollama:     https://ollama.com  (or: brew install --cask ollama)
-#   2. Pull the model:     ollama pull phi3:mini   (~2.2 GB, one-time download)
+#   2. Pull the model:     ollama pull qwen3:8b   (~5.2 GB, one-time download)
 #   3. Uncomment the episode block below and restart brain
 #
 # episode:
-#   mode: "regex+llm"   # regex first, phi3:mini for edge cases (recommended)
+#   mode: "regex+llm"   # regex first, qwen3:8b for edge cases (recommended)
 #   # mode: "regex"     # regex only — no extra model needed
 #   # mode: "llm"       # full LLM — best entity extraction, slowest
 #   # mode: "none"      # disable auto-episode detection entirely
-#   model: "phi3:mini"
+#   model: "qwen3:8b"
 #   ollama_url: "http://localhost:11434"
+#   extract_facts: true  # auto-extract atomic facts from remember() content
 
-#  Scheduler Jobs — Add your own RSS feeds and URLs here
+# ---- Sleep-Phase Consolidation (optional — requires Ollama + vector search) ---
+# Clusters semantically similar memories and summarizes each cluster into a
+# single richer meta-memory. Reduces memory bloat. Runs nightly at 3am.
+#
+# Requirements:
+#   - vector.enabled: true  (needs embeddings to compute similarity)
+#   - Ollama running with the model below (qwen3:8b recommended)
+#
+# consolidation:
+#   enabled: true
+#   cron: "0 0 3 * * *"          # nightly at 3am (6-field: sec min hr day mon wday)
+#   ollama_url: "http://localhost:11434"
+#   model: "qwen3:8b"
+#   similarity_threshold: 0.92   # cosine sim cutoff (0.85 = loose, 0.95 = tight)
+#   min_cluster_size: 3          # min memories to form a cluster worth consolidating
+#   min_age_days: 7              # only consolidate memories older than N days
+#   gap_score_threshold: 0.05    # log a gap when top recall score falls below this
+#   dedup_threshold: 0.85        # semantic dedup: merge memories with cosine ≥ this
+
+# ---- Reconsolidation on Retrieval (optional — requires Ollama + vector search) -
+# When remember() is called, brain checks if the new content contradicts or
+# meaningfully extends an existing memory. If yes, the old memory is updated
+# with a merged version and the original is archived for rollback.
+#
+# Requirements:
+#   - vector.enabled: true  (needs embeddings to find similar existing memories)
+#   - Ollama running with the model below
+#
+# reconsolidation:
+#   enabled: true
+#   ollama_url: "http://localhost:11434"
+#   model: "qwen3:8b"
+#   similarity_threshold: 0.85   # cosine sim to trigger contradiction check
+#   apply_to_tags: []            # empty = check all; or ["fact","decision","doc"]
+
+# ---- SMARt Recall Confidence State Machine ----------------------------------
+# Each recall() result now includes a confidence_state:
+#   stable    (score > 0.15)  → answer directly
+#   uncertain (score 0.05-0.15) → results may be incomplete
+#   gap       (score ≤ 0.05)  → brain has limited knowledge, suggest ingest_url()
+#   unknown   (no results)    → don't fabricate, ask user for source
+#
+smart:
+  enabled: true
+  stable_threshold: 0.15     # top score above this = stable
+  uncertain_threshold: 0.05  # top score below this = gap
+
+# ---- Engrams (auto work-burst digest, no LLM) --------------------------------
+# After N remember() calls within M minutes, brain auto-saves a session digest.
+# No LLM call — uses template-based string assembly. Stores in sessions table.
+#
+engram:
+  enabled: true
+  min_remembers_to_trigger: 3   # fire digest after N remembers in one burst
+  burst_window_minutes: 15       # within this window counts as one burst
+  project: ""                    # optional project tag for engram sessions
+
+# ---- Token Budget Tracking --------------------------------------------------
+# Estimates tokens injected into Claude per session (recall + store + extract).
+# Uses len(content)/4 approximation. Displayed in brain_status.
+#
+token_tracking:
+  enabled: true
+  warn_threshold: 10000          # log warning when session tokens exceed this
+
+# ---- SMART Confidence State Machine -----------------------------------------
+# Each memory moves through states: new → tentative → established → authoritative
+# Memories contradicted by reconsolidation are marked deprecated (hidden from recall).
+#
+# State transitions:
+#   new (0.25)         → tentative (0.50):     recalled ≥ 1 time
+#   tentative (0.50)   → established (0.75):   recalled ≥ 3 times AND age ≥ 3 days
+#   established (0.75) → authoritative (1.00): recalled ≥ 10 times AND age ≥ 14 days
+#
+# Recall score multipliers applied in hybrid search:
+#   authoritative ×1.30 | established ×1.10 | tentative ×1.00 | new ×0.85 | deprecated ×0 (excluded)
+#
+# confidence:
+#   enabled: true
+#   sweep_cron: "0 30 3 * * *"   # nightly at 3:30am — runs after consolidation (3am)
+#   tentative_min_hits: 1
+#   established_min_hits: 3
+#   established_min_days: 3
+#   authoritative_min_hits: 10
+#   authoritative_min_days: 14
+
+# ============================================================
+#  Scheduler Jobs
+#  Add your own sources below!
 #
 #  type: "rss"  → RSS/Atom feed (just content, no link following)
 #  type: "url"  → Website (follows links up to max_depth)
@@ -79,13 +171,14 @@ search:
 #    "0 6 * * *"     daily at 6am
 #    "*/30 * * * *"  every 30 minutes
 #    "0 8 * * 1"     every Monday at 8am
+# ============================================================
 
 scheduler:
   jobs:
     - name: "hacker_news"
       type: "rss"
       url: "https://news.ycombinator.com/rss"
-      cron: "0 7 * * *"
+      cron: "0 1 * * *"
       enabled: true
       tags: ["news", "tech"]
 
@@ -96,3 +189,61 @@ scheduler:
       enabled: true
       depth: 1
       tags: ["golang", "docs"]
+
+# ─── Phase 3 — Advanced Memory (all opt-in; see README.md) ───────────────────
+# Defaults keep recall unchanged. LLM-backed features are off by default.
+
+# Knowledge graph: async triple extraction + relational recall expansion
+kg:
+  enabled: false
+  model: "qwen3:8b"
+  expand_limit: 3
+  min_content_len: 100
+  max_hops: 1            # P23: 1 = one-hop (default); 2-3 = bounded multi-hop reasoning
+  expand_budget: 50      # P23: max memory IDs visited across all hops
+
+# Source-trust tier multiplier (owner-confirmed > primary > derived > auto-web > unverified)
+trust:
+  enabled: false
+
+# Global consistency auditor: nightly LLM contradiction check → GET /conflicts (flag only)
+auditor:
+  enabled: false
+  cron: "0 0 5 * * *"
+  model: "qwen3:8b"
+  max_pairs: 50
+
+# Cross-encoder reranking: one LLM call per recall to reorder the top-N pool
+rerank:
+  enabled: false
+  model: "qwen3:8b"
+  top_n: 20
+
+# Bitemporal validity (valid_from / valid_until, ?as_of= recall) is always on and
+# needs no config — neutral by default.
+
+# ---- Phase 4: grounded, cheap, smarter ----
+# Guiding rule: no synchronous LLM at read time. Cheap features default ON;
+# LLM-heavy ones (offline_rerank, groundedness) run nightly and are opt-in.
+
+# P19 semantic recall cache (pure-math, no LLM). Invalidated on any write + TTL.
+cache:
+  enabled: true
+  ttl_seconds: 3600
+  cosine_threshold: 0.95
+
+# P21 groundedness sampler: nightly LLM relevance check → PROPOSES band thresholds (propose-only)
+groundedness:
+  enabled: false
+  cron: "0 0 4 * * *"
+  model: "qwen3:8b"
+  sample_size: 30
+
+# P22 offline rerank: nightly cross-encoder rerank of frequent queries, cached for free reads
+offline_rerank:
+  enabled: false
+  cron: "0 15 4 * * *"
+  top_queries: 50
+
+# P20 read-time contradiction flag (reuses auditor conflicts) is always on, no config.
+# P24 explicit usefulness: mark_used() tool + ranking boost via search.used_boost_weight (default 0.15).

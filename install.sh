@@ -220,39 +220,39 @@ if [ "$OLLAMA_READY" = "true" ]; then
     info "Vector search already enabled in config.yaml"
   fi
 
-  # ---- phi3:mini for LLM episode detection (optional) ----------------------
+  # ---- qwen3:8b for LLM episode detection (optional) ----------------------
   echo ""
   step "Checking LLM episode detection (optional — upgrades auto-episode accuracy)..."
   echo ""
   echo "   Brain can auto-detect episodes (bugs, decisions, discoveries) from"
-  echo "   your memories using regex. Upgrading to phi3:mini gives:"
+  echo "   your memories using regex. Upgrading to qwen3:8b gives:"
   echo "     • Better accuracy on edge cases regex misses"
   echo "     • Automatic entity extraction (table names, services, tools)"
-  echo "   Model: phi3:mini (~2.2 GB, runs locally via Ollama)"
+  echo "   Model: qwen3:8b (~5.2 GB, runs locally via Ollama)"
   echo ""
 
-  if ollama list 2>/dev/null | grep -q "phi3:mini"; then
-    info "phi3:mini already downloaded"
+  if ollama list 2>/dev/null | grep -q "qwen3:8b"; then
+    info "qwen3:8b already downloaded"
     EPISODE_LLM_READY=true
   else
-    read -r -p "   Install phi3:mini for LLM episode detection? [y/N] " REPLY_PHI3
+    read -r -p "   Install qwen3:8b for LLM episode detection? [y/N] " REPLY_PHI3
     REPLY_PHI3="${REPLY_PHI3:-N}"
     if [[ "$REPLY_PHI3" =~ ^[Yy]$ ]]; then
-      step "Pulling phi3:mini (~2.2 GB)..."
-      ollama pull phi3:mini && EPISODE_LLM_READY=true || warn "phi3:mini pull failed — episode detection will use regex only"
+      step "Pulling qwen3:8b (~5.2 GB)..."
+      ollama pull qwen3:8b && EPISODE_LLM_READY=true || warn "qwen3:8b pull failed — episode detection will use regex only"
     else
-      warn "Skipping phi3:mini — episode detection will use regex patterns only"
+      warn "Skipping qwen3:8b — episode detection will use regex patterns only"
     fi
   fi
 
-  # Enable regex+llm in config.yaml if phi3:mini is ready
+  # Enable regex+llm in config.yaml if qwen3:8b is ready
   if [ "$EPISODE_LLM_READY" = "true" ]; then
     if grep -q "^# episode:" "$CONFIG_PATH" 2>/dev/null || grep -q "^#   mode:" "$CONFIG_PATH" 2>/dev/null; then
       # Uncomment the episode block
       sed -i.bak \
         -e 's/^# episode:/episode:/' \
         -e 's/^#   mode: "regex+llm"/  mode: "regex+llm"/' \
-        -e 's/^#   model: "phi3:mini"/  model: "phi3:mini"/' \
+        -e 's/^#   model: "qwen3:8b"/  model: "qwen3:8b"/' \
         -e 's/^#   ollama_url:/  ollama_url:/' \
         "$CONFIG_PATH"
       rm -f "${CONFIG_PATH}.bak"
@@ -391,16 +391,33 @@ echo ""
 echo "  4. Edit config.yaml to add your own RSS/URL sources."
 echo "     Then trigger jobs manually: trigger_job <name>"
 echo ""
+echo "  5. Run the recall quality benchmark (optional, requires brain serve running):"
+echo "     ./brain benchmark --baseline    # establish baseline"
+echo "     ./brain benchmark --compare     # compare after changes"
+echo "     ./brain tune                    # propose better boost weights vs the benchmark"
+echo ""
+echo "  6. Phase 3 (opt-in, see README.md): knowledge graph, source-trust, bitemporal"
+echo "     recall (?as_of=), consistency auditor, cross-encoder rerank. All off by"
+echo "     default — enable per-feature in config.yaml (kg / trust / auditor / rerank)."
+echo ""
+echo "  7. Phase 4 (see README.md): semantic recall cache + read-time contradiction flag"
+echo "     + used_count ranking are ON by default (pure-math, no LLM). Multi-hop KG"
+echo "     (kg.max_hops), nightly offline_rerank, and groundedness sampler are opt-in."
+echo ""
+echo "  8. Phase 5 (see README.md): brain_index (self-describing map), skill layer"
+echo "     (tags=[\"skill\"] + list_skills), write-time volatile-state flagging, and"
+echo "     dedup sanctity (never drop a higher-trust memory). All on, no config."
+echo ""
 if [ "$OLLAMA_READY" = "true" ]; then
   echo "  5. Start Ollama before running brain serve:"
   echo "     ollama serve    (or open Ollama.app on macOS)"
   echo ""
   if [ "$EPISODE_LLM_READY" = "true" ]; then
     echo "  Search:  BM25 + TF-IDF + Trigram + RRF + Vector (Ollama)"
-    echo "  Episode: regex+llm (phi3:mini) — auto-detects bugs, decisions, discoveries"
+    echo "  Episode: regex+llm (qwen3:8b) — auto-detects bugs, decisions, discoveries"
   else
     echo "  Search:  BM25 + TF-IDF + Trigram + RRF + Vector (Ollama)"
-    echo "  Episode: regex only — upgrade anytime with: ollama pull phi3:mini"
+    echo "  Episode: regex only — upgrade anytime with: ollama pull qwen3:8b"
     echo "           Then uncomment the episode: section in config.yaml"
   fi
 else
@@ -411,6 +428,6 @@ else
   echo "                            enabled: true"
   echo ""
   echo "  Search:  BM25 + TF-IDF + Trigram + RRF"
-  echo "  Episode: regex only — upgrade with Ollama + phi3:mini (see README.md)"
+  echo "  Episode: regex only — upgrade with Ollama + qwen3:8b (see README.md)"
 fi
 echo ""

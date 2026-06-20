@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"brain/internal/api"
+	"brain/internal/bench"
 	"brain/internal/config"
 	"brain/internal/crawler"
 	brainmcp "brain/internal/mcp"
 	"brain/internal/scheduler"
 	"brain/internal/store"
+	"brain/internal/tune"
 )
 
 func main() {
@@ -52,14 +54,90 @@ func main() {
 		reembed(cfg)
 	case "rechunk":
 		rechunk(cfg)
+	case "benchmark":
+		runBenchmark(cfg)
+	case "tune":
+		runTune(cfg)
 	default:
-		log.Println("usage: brain [serve|mcp|reindex|reembed|rechunk]")
-		log.Println("  serve    run the API server + scheduler")
-		log.Println("  mcp      run MCP server for Claude Code CLI")
-		log.Println("  reindex  rebuild TF-IDF + trigram indexes for all memories")
-		log.Println("  reembed  generate vector embeddings for all memories (requires Ollama)")
-		log.Println("  rechunk  re-split large memories by markdown sections (fix oversized chunks)")
+		log.Println("usage: brain [serve|mcp|reindex|reembed|rechunk|benchmark|tune]")
+		log.Println("  serve      run the API server + scheduler")
+		log.Println("  mcp        run MCP server for Claude Code CLI")
+		log.Println("  reindex    rebuild TF-IDF + trigram indexes for all memories")
+		log.Println("  reembed    generate vector embeddings for all memories (requires Ollama)")
+		log.Println("  rechunk    re-split large memories by markdown sections (fix oversized chunks)")
+		log.Println("  benchmark  run recall quality benchmark (requires brain serve running)")
+		log.Println("             flags: --verbose  --baseline  --compare")
+		log.Println("  tune       search boost weights against the benchmark, propose a config diff")
 		os.Exit(1)
+	}
+}
+
+// runTune searches for better retrieval boost weights and proposes a config diff.
+// It reads the store directly and never modifies configuration.
+func runTune(cfg *config.Config) {
+	db, err := store.New(cfg.Database.Path)
+	if err != nil {
+		log.Fatalf("store: %v", err)
+	}
+	defer db.Close()
+
+	topK := cfg.Memory.TopK
+	if topK <= 0 {
+		topK = 5
+	}
+	if err := tune.Run(db, cfg, topK); err != nil {
+		log.Fatalf("tune: %v", err)
+	}
+}
+
+func runBenchmark(cfg *config.Config) {
+	apiURL := fmt.Sprintf("http://localhost:%d", cfg.Server.Port)
+	topK := cfg.Memory.TopK
+	if topK <= 0 {
+		topK = 5
+	}
+
+	verbose := false
+	doBaseline := false
+	doCompare := false
+	baselinePath := "bench-baseline.json"
+
+	for _, arg := range os.Args[2:] {
+		switch arg {
+		case "--verbose", "-v":
+			verbose = true
+		case "--baseline":
+			doBaseline = true
+		case "--compare":
+			doCompare = true
+		}
+	}
+
+	if doCompare {
+		baseline, err := bench.LoadBaseline(baselinePath)
+		if err != nil {
+			log.Fatalf("no baseline found at %s — run with --baseline first", baselinePath)
+		}
+		current, err := bench.Run(apiURL, topK, verbose)
+		if err != nil {
+			log.Fatalf("benchmark: %v", err)
+		}
+		bench.Print(current, topK)
+		bench.Compare(current, baseline)
+		return
+	}
+
+	result, err := bench.Run(apiURL, topK, verbose)
+	if err != nil {
+		log.Fatalf("benchmark: %v", err)
+	}
+	bench.Print(result, topK)
+
+	if doBaseline {
+		if err := bench.SaveBaseline(result, baselinePath); err != nil {
+			log.Fatalf("save baseline: %v", err)
+		}
+		fmt.Printf("Baseline saved to %s\n", baselinePath)
 	}
 }
 
@@ -73,7 +151,7 @@ func serve(cfg *config.Config) {
 	defer db.Close()
 
 	cr := crawler.New(cfg.Crawler)
-	sched := scheduler.New(cfg.Scheduler, cfg.Memory.TopK, cfg.Search, cfg.Vector, cfg.Session, cfg.Memory, cfg.Federation, cfg.Episode, db, cr)
+	sched := scheduler.New(cfg.Scheduler, cfg.Memory.TopK, cfg.Search, cfg.Vector, cfg.Session, cfg.Memory, cfg.Federation, cfg.Episode, cfg.Consolidation, cfg.Reconsolidation, cfg.Confidence, cfg.Engram, cfg.TokenTracking, cfg.Smart, cfg.KG, cfg.Auditor, cfg.Rerank, cfg.Trust, cfg.Cache, cfg.Groundedness, cfg.OfflineRerank, db, cr)
 	sched.Start()
 	defer sched.Stop()
 
@@ -90,13 +168,9 @@ func serve(cfg *config.Config) {
 	}()
 
 	stats := db.Stats()
-	log.Printf("Ready — %v memories in brain", stats["total_memories"])
-	log.Printf("API:    http://localhost:%d", cfg.Server.Port)
-	searchLabel := "Hybrid BM25 + TF-IDF + Trigram + RRF"
-	if cfg.Vector.Enabled {
-		searchLabel += " + Vector (Ollama)"
-	}
-	log.Printf("   Search: %s", searchLabel)
+	log.Printf("✅ Ready — %v memories in brain", stats["total_memories"])
+	log.Printf("   API:    http://localhost:%d", cfg.Server.Port)
+	log.Printf("   Search: %s", config.SearchLabel(cfg.Vector.Enabled))
 
 	<-quit
 	log.Println("shutting down...")
@@ -110,7 +184,7 @@ func reembed(cfg *config.Config) {
 		os.Exit(1)
 	}
 
-	log.Printf("Reembed: connecting to Ollama at %s (model: %s)", cfg.Vector.OllamaURL, cfg.Vector.Model)
+	log.Printf("🔢 Reembed: connecting to Ollama at %s (model: %s)", cfg.Vector.OllamaURL, cfg.Vector.Model)
 
 	// Verify Ollama is reachable
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -142,7 +216,7 @@ func reembed(cfg *config.Config) {
 		len(memories), len(memories)-len(toEmbed), len(toEmbed))
 
 	if len(toEmbed) == 0 {
-		log.Println("All memories already have embeddings.")
+		log.Println("✅ All memories already have embeddings.")
 		return
 	}
 
@@ -150,12 +224,12 @@ func reembed(cfg *config.Config) {
 	for i, m := range toEmbed {
 		vec, err := ollamaEmbed(client, cfg.Vector.OllamaURL, cfg.Vector.Model, m.Content)
 		if err != nil {
-			log.Printf("[%d/%d] %s: %v", i+1, len(toEmbed), m.ID[:8], err)
+			log.Printf("  ⚠️  [%d/%d] %s: %v", i+1, len(toEmbed), m.ID[:8], err)
 			skipped++
 			continue
 		}
 		if err := db.StoreEmbedding(m.ID, vec, cfg.Vector.Model); err != nil {
-			log.Printf("[%d/%d] store: %v", i+1, len(toEmbed), err)
+			log.Printf("  ⚠️  [%d/%d] store: %v", i+1, len(toEmbed), err)
 			skipped++
 			continue
 		}
@@ -164,7 +238,7 @@ func reembed(cfg *config.Config) {
 			log.Printf("  %d/%d embedded...", ok, len(toEmbed))
 		}
 	}
-	log.Printf("Reembed complete — %d embedded, %d skipped", ok, skipped)
+	log.Printf("✅ Reembed complete — %d embedded, %d skipped", ok, skipped)
 }
 
 func ollamaEmbed(client *http.Client, baseURL, model, text string) ([]float64, error) {
@@ -189,7 +263,7 @@ func ollamaEmbed(client *http.Client, baseURL, model, text string) ([]float64, e
 
 // rechunk re-splits memories that are larger than the chunk threshold into
 // smaller pieces using markdown section headers (##, ###) as split points.
-// Fixes brain-office where full .md files were stored as single memories.
+// Fixes brain-personal where full .md files were stored as single memories.
 func rechunk(cfg *config.Config) {
 	threshold := cfg.Crawler.ChunkSize * 6 // ~2400 chars: anything bigger gets re-split
 	if threshold < 2000 {
@@ -218,7 +292,7 @@ func rechunk(cfg *config.Config) {
 	log.Printf("Found %d memories — %d oversized (>%d chars)", len(memories), oversized, threshold)
 
 	if oversized == 0 {
-		log.Println("Nothing to rechunk.")
+		log.Println("✅ Nothing to rechunk.")
 		return
 	}
 
@@ -236,7 +310,7 @@ func rechunk(cfg *config.Config) {
 
 		// Delete original
 		if err := db.Delete(m.ID); err != nil {
-			log.Printf("delete %s: %v", m.ID[:8], err)
+			log.Printf("  ⚠️  delete %s: %v", m.ID[:8], err)
 			continue
 		}
 		deleted++
@@ -253,17 +327,17 @@ func rechunk(cfg *config.Config) {
 			}
 			newID := newUUID()
 			if err := db.Save(newID, sec, m.Source, m.Tags); err != nil {
-				log.Printf("save section: %v", err)
+				log.Printf("  ⚠️  save section: %v", err)
 				continue
 			}
 			db.IndexMemory(newID, sec)
 			saved++
 		}
 		split++
-		log.Printf("[%s] %d chars → %d sections", m.ID[:8], len(m.Content), len(sections))
+		log.Printf("  ✂️  [%s] %d chars → %d sections", m.ID[:8], len(m.Content), len(sections))
 	}
 
-	log.Printf("Rechunk complete — %d originals split → %d new chunks saved (%d deleted)",
+	log.Printf("✅ Rechunk complete — %d originals split → %d new chunks saved (%d deleted)",
 		split, saved, deleted)
 	log.Println("   Run './brain reindex' to rebuild TF-IDF+Trigram indexes")
 	if cfg.Vector.Enabled {
@@ -324,7 +398,7 @@ func newUUID() string {
 // reindex rebuilds TF-IDF and trigram indexes for all existing memories.
 // Run this once after upgrading from the old single-BM25 search.
 func reindex(cfg *config.Config) {
-	log.Println("Reindexing all memories...")
+	log.Println("🔄 Reindexing all memories...")
 
 	db, err := store.New(cfg.Database.Path)
 	if err != nil {
@@ -340,11 +414,11 @@ func reindex(cfg *config.Config) {
 	log.Printf("Found %d memories to index", len(memories))
 	for i, m := range memories {
 		if err := db.IndexMemory(m.ID, m.Content); err != nil {
-			log.Printf(" [%d] %s: %v", i, m.ID[:8], err)
+			log.Printf("  ⚠️  [%d] %s: %v", i, m.ID[:8], err)
 		}
 		if (i+1)%100 == 0 {
 			log.Printf("  %d/%d done", i+1, len(memories))
 		}
 	}
-	log.Printf("Reindex complete — %d memories indexed", len(memories))
+	log.Printf("✅ Reindex complete — %d memories indexed", len(memories))
 }

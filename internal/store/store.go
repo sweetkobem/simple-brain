@@ -11,26 +11,32 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
 	_ "modernc.org/sqlite"
+
+	"brain/internal/confidence"
 )
 
 type Store struct {
 	db       *sql.DB
 	mu       sync.RWMutex
 	synonyms map[string][]string
+	version  atomic.Int64 // bumped on every memory mutation; invalidates the P19 recall cache
 }
 
 type Memory struct {
-	ID        string    `json:"id"`
-	Content   string    `json:"content"`
-	Source    string    `json:"source"`
-	Tags      string    `json:"tags"`
-	Score     float32   `json:"score"`
-	CreatedAt time.Time `json:"created_at"`
-	TimesHit  int       `json:"times_hit"`
+	ID              string    `json:"id"`
+	Content         string    `json:"content"`
+	Source          string    `json:"source"`
+	Tags            string    `json:"tags"`
+	Score           float32   `json:"score"`
+	CreatedAt       time.Time `json:"created_at"`
+	TimesHit        int       `json:"times_hit"`
+	ConfidenceState string    `json:"confidence_state"`
+	ConfidenceScore float64   `json:"confidence_score"`
 }
 
 type Session struct {
@@ -61,14 +67,41 @@ type JobRun struct {
 	RanAt   string `json:"ran_at"`
 }
 
+// MemoryWithVector is a Memory plus its embedding vector (used by consolidation worker).
+type MemoryWithVector struct {
+	Memory
+	Vector []float64
+}
+
+// KnowledgeGap records a low-confidence recall query for proactive gap detection.
+type KnowledgeGap struct {
+	ID        int64     `json:"id"`
+	Query     string    `json:"query"`
+	MaxScore  float64   `json:"max_score"`
+	QueriedAt time.Time `json:"queried_at"`
+}
+
+// Reconsolidation records an automatic memory update: old content archived, new merged content applied.
+type Reconsolidation struct {
+	ID         int64     `json:"id"`
+	MemoryID   string    `json:"memory_id"`
+	OldContent string    `json:"old_content"`
+	NewContent string    `json:"new_content"`
+	Reason     string    `json:"reason"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
 // BoostConfig controls post-RRF scoring adjustments.
 type BoostConfig struct {
-	RecencyWeight      float64  // how much to boost recent memories (0 = off)
-	PopularityWeight   float64  // how much to boost frequently recalled memories (0 = off)
-	TagBoostFactor     float64  // score multiplier for boosted tags (1.0 = off)
-	BoostedTags        []string // tags that receive the boost
-	DecayLambda        float64  // exponential decay rate: score *= exp(-lambda * age_days)
-	DecayLambdaBoosted float64  // faster decay for boosted-tag memories (decisions, todos)
+	RecencyWeight      float64   // how much to boost recent memories (0 = off)
+	PopularityWeight   float64   // how much to boost frequently recalled memories (0 = off)
+	TagBoostFactor     float64   // score multiplier for boosted tags (1.0 = off)
+	BoostedTags        []string  // tags that receive the boost
+	DecayLambda        float64   // exponential decay rate: score *= exp(-lambda * age_days)
+	DecayLambdaBoosted float64   // faster decay for boosted-tag memories (decisions, todos)
+	UsedBoostWeight    float64   // Phase 24: boost on explicit used_count (0 = off)
+	TrustEnabled       bool      // Phase 16: apply source-trust tier multiplier
+	AsOf               time.Time // Phase 14: if set, return memories valid at this instant
 }
 
 // ---- Setup -----------------------------------------------------------------
@@ -94,6 +127,7 @@ func New(path string) (*Store, error) {
 	if err := st.loadSynonyms(); err != nil {
 		return nil, err
 	}
+	st.ClearRecallCache() // P19: drop any cache from a previous process (version resets to 0 on start)
 	return st, nil
 }
 
@@ -219,7 +253,140 @@ func migrate(db *sql.DB) error {
 			model     TEXT DEFAULT ''
 		);
 	`)
+	migrateV2(db)
+	migrateV3(db)
+	migrateV4(db)
+	migrateV5(db)
+	migrateV6(db)
+	migrateV7(db)
+	migrateV8(db)
+	migrateV9(db)
 	return err
+}
+
+// migrateV9 adds Phase 4 tables/columns:
+//   - recall_cache: semantic recall cache (P19), invalidated by store_version bump
+//   - query_freq:   per-query recall frequency, used to pick offline-rerank targets (P22)
+//   - memories.used_count: explicit usefulness signal (P24), distinct from times_hit
+func migrateV9(db *sql.DB) {
+	db.Exec(`CREATE TABLE IF NOT EXISTS recall_cache (
+		query_norm    TEXT PRIMARY KEY,
+		query         TEXT NOT NULL,
+		embedding     TEXT NOT NULL,
+		result_ids    TEXT NOT NULL,
+		reranked      INTEGER NOT NULL DEFAULT 0,
+		store_version INTEGER NOT NULL,
+		created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_recall_cache_created ON recall_cache(created_at DESC)`)
+	db.Exec(`CREATE TABLE IF NOT EXISTS query_freq (
+		query_norm TEXT PRIMARY KEY,
+		query      TEXT NOT NULL,
+		hits       INTEGER NOT NULL DEFAULT 1,
+		last_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_query_freq_hits ON query_freq(hits DESC)`)
+	db.Exec(`ALTER TABLE memories ADD COLUMN used_count INTEGER NOT NULL DEFAULT 0`)
+}
+
+// migrateV2 adds Phase 2 tables idempotently. Errors are intentionally ignored:
+// ALTER TABLE fails silently if column exists; CREATE TABLE/INDEX IF NOT EXISTS is safe.
+func migrateV2(db *sql.DB) {
+	db.Exec(`ALTER TABLE memories ADD COLUMN consolidated INTEGER DEFAULT 0`)
+	db.Exec(`CREATE TABLE IF NOT EXISTS consolidations (
+		id         TEXT PRIMARY KEY,
+		summary_id TEXT NOT NULL,
+		source_ids TEXT NOT NULL,
+		topic      TEXT DEFAULT '',
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_consolidation_summary ON consolidations(summary_id)`)
+	db.Exec(`CREATE TABLE IF NOT EXISTS knowledge_gaps (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		query      TEXT NOT NULL,
+		max_score  REAL NOT NULL DEFAULT 0,
+		queried_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_gap_queried ON knowledge_gaps(queried_at DESC)`)
+}
+
+// migrateV3 adds reconsolidation audit table (Phase 3).
+func migrateV3(db *sql.DB) {
+	db.Exec(`CREATE TABLE IF NOT EXISTS reconsolidations (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		memory_id   TEXT NOT NULL,
+		old_content TEXT NOT NULL,
+		new_content TEXT NOT NULL,
+		reason      TEXT DEFAULT '',
+		created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_reconsolidation_memory  ON reconsolidations(memory_id)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_reconsolidation_created ON reconsolidations(created_at DESC)`)
+}
+
+// migrateV4 adds SMART confidence state machine columns.
+func migrateV4(db *sql.DB) {
+	db.Exec(`ALTER TABLE memories ADD COLUMN confidence_state TEXT NOT NULL DEFAULT 'new'`)
+	db.Exec(`ALTER TABLE memories ADD COLUMN confidence_score REAL NOT NULL DEFAULT 0.25`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_memory_confidence ON memories(confidence_state)`)
+}
+
+// migrateV5 adds the Phase 16 source-trust tier column. Existing memories default
+// to the neutral 'derived' tier (1.0 multiplier) so ranking is unchanged.
+func migrateV5(db *sql.DB) {
+	db.Exec(`ALTER TABLE memories ADD COLUMN source_tier TEXT NOT NULL DEFAULT 'derived'`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_memory_source_tier ON memories(source_tier)`)
+}
+
+// migrateV6 adds the Phase 14 bitemporal validity columns. valid_from is
+// backfilled from created_at; valid_until stays NULL (= currently valid).
+func migrateV6(db *sql.DB) {
+	db.Exec(`ALTER TABLE memories ADD COLUMN valid_from DATETIME`)
+	db.Exec(`ALTER TABLE memories ADD COLUMN valid_until DATETIME`)
+	db.Exec(`UPDATE memories SET valid_from = created_at WHERE valid_from IS NULL`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_memory_valid_until ON memories(valid_until)`)
+}
+
+// migrateV7 adds the Phase 12 knowledge-graph tables: entities, relations, and
+// the entity↔memory link table.
+func migrateV7(db *sql.DB) {
+	db.Exec(`CREATE TABLE IF NOT EXISTS kg_entities (
+		id        TEXT PRIMARY KEY,
+		name      TEXT NOT NULL,
+		kind      TEXT DEFAULT '',
+		mem_count INTEGER DEFAULT 0
+	)`)
+	db.Exec(`CREATE TABLE IF NOT EXISTS kg_relations (
+		src_id    TEXT NOT NULL,
+		dst_id    TEXT NOT NULL,
+		kind      TEXT NOT NULL,
+		memory_id TEXT NOT NULL,
+		weight    REAL DEFAULT 1.0,
+		PRIMARY KEY (src_id, dst_id, kind, memory_id)
+	)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_kg_rel_src ON kg_relations(src_id)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_kg_rel_dst ON kg_relations(dst_id)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_kg_rel_mem ON kg_relations(memory_id)`)
+	db.Exec(`CREATE TABLE IF NOT EXISTS kg_entity_memories (
+		entity_id TEXT NOT NULL,
+		memory_id TEXT NOT NULL,
+		PRIMARY KEY (entity_id, memory_id)
+	)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_kg_em_entity ON kg_entity_memories(entity_id)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_kg_em_memory ON kg_entity_memories(memory_id)`)
+}
+
+// migrateV8 adds the Phase 15 conflicts table for the consistency auditor.
+func migrateV8(db *sql.DB) {
+	db.Exec(`CREATE TABLE IF NOT EXISTS conflicts (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		memory_a   TEXT NOT NULL,
+		memory_b   TEXT NOT NULL,
+		reason     TEXT DEFAULT '',
+		status     TEXT NOT NULL DEFAULT 'open',
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	)`)
+	db.Exec(`CREATE INDEX IF NOT EXISTS idx_conflict_status ON conflicts(status, created_at DESC)`)
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -309,12 +476,24 @@ func (s *Store) ListSynonyms() map[string][]string {
 // ---- Write -----------------------------------------------------------------
 
 func (s *Store) Save(id, content, source, tags string) error {
+	return s.SaveWithTier(id, content, source, tags, TierDerived)
+}
+
+// SaveWithTier saves a memory with an explicit source-trust tier (Phase 16).
+// Save() delegates here with the neutral 'derived' tier.
+func (s *Store) SaveWithTier(id, content, source, tags, tier string) error {
 	h := hash(content)
+	if tier == "" {
+		tier = TierDerived
+	}
 	_, err := s.db.Exec(`
-		INSERT INTO memories (id, content, source, tags, content_hash)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO memories (id, content, source, tags, content_hash, source_tier, valid_from)
+		VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(content_hash) DO NOTHING
-	`, id, content, source, tags, h)
+	`, id, content, source, tags, h, tier)
+	if err == nil {
+		s.bumpVersion()
+	}
 	return err
 }
 
@@ -330,11 +509,36 @@ func (s *Store) HashExists(content string) (bool, string, error) {
 
 func (s *Store) Delete(id string) error {
 	_, err := s.db.Exec("DELETE FROM memories WHERE id = ?", id)
+	if err == nil {
+		s.bumpVersion()
+	}
 	return err
 }
 
 func (s *Store) IncrementHit(id string) {
 	s.db.Exec("UPDATE memories SET times_hit = times_hit + 1 WHERE id = ?", id)
+	s.checkConfidenceTransition(id)
+}
+
+// checkConfidenceTransition fires after a hit and advances the confidence state
+// if the memory now meets the threshold for the next state.
+func (s *Store) checkConfidenceTransition(id string) {
+	var timesHit int
+	var state string
+	var createdAt time.Time
+	if err := s.db.QueryRow(
+		`SELECT times_hit, confidence_state, created_at FROM memories WHERE id = ?`, id,
+	).Scan(&timesHit, &state, &createdAt); err != nil {
+		return
+	}
+	ageDays := time.Since(createdAt).Hours() / 24
+	next, score := confidence.Transition(state, timesHit, ageDays, confidence.Default)
+	if next != state {
+		s.db.Exec(
+			`UPDATE memories SET confidence_state = ?, confidence_score = ? WHERE id = ?`,
+			next, score, id,
+		)
+	}
 }
 
 // IndexMemory builds TF-IDF and trigram indexes for a memory chunk.
@@ -389,7 +593,7 @@ func (s *Store) IndexMemory(id, content string) error {
 // AllMemories returns every memory in insertion order (used by reindex).
 func (s *Store) AllMemories() ([]Memory, error) {
 	rows, err := s.db.Query(`
-		SELECT id, content, source, tags, created_at, times_hit
+		SELECT id, content, source, tags, created_at, times_hit, confidence_state, confidence_score
 		FROM memories ORDER BY created_at ASC
 	`)
 	if err != nil {
@@ -400,7 +604,7 @@ func (s *Store) AllMemories() ([]Memory, error) {
 	var results []Memory
 	for rows.Next() {
 		var m Memory
-		if err := rows.Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.CreatedAt, &m.TimesHit); err != nil {
+		if err := rows.Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.CreatedAt, &m.TimesHit, &m.ConfidenceState, &m.ConfidenceScore); err != nil {
 			continue
 		}
 		results = append(results, m)
@@ -424,7 +628,7 @@ func (s *Store) Search(query string, topK int) ([]Memory, error) {
 	rows, err := s.db.Query(`
 		SELECT m.id, m.content, m.source, m.tags,
 		       CAST((-bm25(memories_fts)) * (1.0 + 0.05 * CAST(m.times_hit AS REAL)) AS REAL) AS score,
-		       m.created_at, m.times_hit
+		       m.created_at, m.times_hit, m.confidence_state, m.confidence_score
 		FROM memories_fts
 		JOIN memories m ON m.id = memories_fts.id
 		WHERE memories_fts MATCH ?
@@ -439,7 +643,7 @@ func (s *Store) Search(query string, topK int) ([]Memory, error) {
 	var results []Memory
 	for rows.Next() {
 		var m Memory
-		if err := rows.Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.Score, &m.CreatedAt, &m.TimesHit); err != nil {
+		if err := rows.Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.Score, &m.CreatedAt, &m.TimesHit, &m.ConfidenceState, &m.ConfidenceScore); err != nil {
 			continue
 		}
 		results = append(results, m)
@@ -470,7 +674,7 @@ func (s *Store) searchFallback(query string, topK int) ([]Memory, error) {
 	args[len(words)] = topK
 
 	rows, err := s.db.Query(fmt.Sprintf(`
-		SELECT id, content, source, tags, 1.0 AS score, created_at, times_hit
+		SELECT id, content, source, tags, 1.0 AS score, created_at, times_hit, confidence_state, confidence_score
 		FROM memories
 		WHERE %s
 		ORDER BY times_hit DESC, created_at DESC
@@ -484,7 +688,7 @@ func (s *Store) searchFallback(query string, topK int) ([]Memory, error) {
 	var results []Memory
 	for rows.Next() {
 		var m Memory
-		if err := rows.Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.Score, &m.CreatedAt, &m.TimesHit); err != nil {
+		if err := rows.Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.Score, &m.CreatedAt, &m.TimesHit, &m.ConfidenceState, &m.ConfidenceScore); err != nil {
 			continue
 		}
 		results = append(results, m)
@@ -558,9 +762,9 @@ func (s *Store) SearchTFIDF(query string, topK int) ([]Memory, error) {
 	for _, item := range ranked[:topK] {
 		var m Memory
 		err := s.db.QueryRow(`
-			SELECT id, content, source, tags, created_at, times_hit
+			SELECT id, content, source, tags, created_at, times_hit, confidence_state, confidence_score
 			FROM memories WHERE id = ?
-		`, item.id).Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.CreatedAt, &m.TimesHit)
+		`, item.id).Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.CreatedAt, &m.TimesHit, &m.ConfidenceState, &m.ConfidenceScore)
 		if err == nil {
 			m.Score = float32(item.score)
 			results = append(results, m)
@@ -627,9 +831,9 @@ func (s *Store) SearchTrigram(query string, topK int) ([]Memory, error) {
 	for _, item := range ranked[:topK] {
 		var m Memory
 		err := s.db.QueryRow(`
-			SELECT id, content, source, tags, created_at, times_hit
+			SELECT id, content, source, tags, created_at, times_hit, confidence_state, confidence_score
 			FROM memories WHERE id = ?
-		`, item.id).Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.CreatedAt, &m.TimesHit)
+		`, item.id).Scan(&m.ID, &m.Content, &m.Source, &m.Tags, &m.CreatedAt, &m.TimesHit, &m.ConfidenceState, &m.ConfidenceScore)
 		if err == nil {
 			m.Score = float32(item.score)
 			results = append(results, m)
@@ -697,6 +901,28 @@ func (s *Store) SearchHybrid(query string, topK int, cfg BoostConfig, vecResults
 		boostedTags[strings.ToLower(t)] = true
 	}
 
+	// Phase 14/16: batch-fetch validity + trust metadata for the candidate set,
+	// only when one of those features is active (keeps the default path query-free).
+	var meta map[string]MemoryMeta
+	if cfg.TrustEnabled || !cfg.AsOf.IsZero() {
+		ids := make([]string, 0, len(rrfScores))
+		for id := range rrfScores {
+			ids = append(ids, id)
+		}
+		meta = s.GetMemoryMeta(ids)
+	}
+
+	// Phase 24: batch-fetch explicit usefulness counts for the candidate set.
+	var usedCounts map[string]int
+	if cfg.UsedBoostWeight > 0 {
+		ids := make([]string, 0, len(rrfScores))
+		for id := range rrfScores {
+			ids = append(ids, id)
+		}
+		usedCounts = s.GetUsedCounts(ids)
+	}
+	excluded := map[string]bool{}
+
 	for id, score := range rrfScores {
 		m := memCache[id]
 
@@ -712,6 +938,14 @@ func (s *Store) SearchHybrid(query string, topK int, cfg BoostConfig, vecResults
 		// doesn't dominate over relevance
 		if cfg.PopularityWeight > 0 && m.TimesHit > 0 {
 			score *= 1 + cfg.PopularityWeight*math.Log(float64(m.TimesHit)+1)
+		}
+
+		// Phase 24: explicit usefulness boost — facts the caller marked as actually used
+		// rank above merely-retrieved ones. Distinct signal from TimesHit popularity.
+		if cfg.UsedBoostWeight > 0 && usedCounts != nil {
+			if u := usedCounts[id]; u > 0 {
+				score *= 1 + cfg.UsedBoostWeight*math.Log(float64(u)+1)
+			}
 		}
 
 		// Tag boost: multiply score for memories with priority tags
@@ -743,6 +977,34 @@ func (s *Store) SearchHybrid(query string, topK int, cfg BoostConfig, vecResults
 			score *= math.Exp(-lambda * ageDays)
 		}
 
+		// Phase 14: bitemporal validity. For a historical (as_of) query, keep only
+		// memories whose validity window contains as_of — surfacing superseded facts
+		// that were true then. Normal queries (AsOf zero) are unaffected.
+		md, hasMeta := meta[id]
+		inHistory := false
+		if !cfg.AsOf.IsZero() {
+			if !hasMeta || !validAt(md, cfg.AsOf) {
+				excluded[id] = true
+				rrfScores[id] = score
+				continue
+			}
+			inHistory = true
+		}
+
+		// Confidence multiplier: boosts authoritative/established, penalises new,
+		// and zeros out deprecated (effectively excluding them from results).
+		// In a historical query, a deprecated-but-in-window memory is kept (neutral).
+		if mult, ok := confidence.Multiplier[m.ConfidenceState]; ok {
+			if !(inHistory && m.ConfidenceState == confidence.StateDeprecated) {
+				score *= mult
+			}
+		}
+
+		// Phase 16: source-trust tier multiplier (opt-in via TrustEnabled).
+		if cfg.TrustEnabled && hasMeta {
+			score *= TrustMultiplierFor(md.SourceTier)
+		}
+
 		rrfScores[id] = score
 	}
 
@@ -752,6 +1014,9 @@ func (s *Store) SearchHybrid(query string, topK int, cfg BoostConfig, vecResults
 	}
 	ranked := make([]finalScore, 0, len(rrfScores))
 	for id, score := range rrfScores {
+		if excluded[id] {
+			continue
+		}
 		ranked = append(ranked, finalScore{id, score})
 	}
 	sort.Slice(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
@@ -1501,7 +1766,7 @@ func (s *Store) SearchVector(queryVec []float64, topK int) ([]Memory, error) {
 		topK = 5
 	}
 	rows, err := s.db.Query(`
-		SELECT e.memory_id, e.vector, m.content, m.source, m.tags, m.created_at, m.times_hit
+		SELECT e.memory_id, e.vector, m.content, m.source, m.tags, m.created_at, m.times_hit, m.confidence_state, m.confidence_score
 		FROM embeddings e
 		JOIN memories m ON m.id = e.memory_id
 	`)
@@ -1519,7 +1784,9 @@ func (s *Store) SearchVector(queryVec []float64, topK int) ([]Memory, error) {
 		var memID, vecJSON, content, source, tags string
 		var createdAt time.Time
 		var timesHit int
-		if err := rows.Scan(&memID, &vecJSON, &content, &source, &tags, &createdAt, &timesHit); err != nil {
+		var confState string
+		var confScore float64
+		if err := rows.Scan(&memID, &vecJSON, &content, &source, &tags, &createdAt, &timesHit, &confState, &confScore); err != nil {
 			continue
 		}
 		var vec []float64
@@ -1531,6 +1798,7 @@ func (s *Store) SearchVector(queryVec []float64, topK int) ([]Memory, error) {
 			mem: Memory{
 				ID: memID, Content: content, Source: source,
 				Tags: tags, CreatedAt: createdAt, TimesHit: timesHit,
+				ConfidenceState: confState, ConfidenceScore: confScore,
 			},
 			score: score,
 		})
@@ -1551,6 +1819,106 @@ func (s *Store) SearchVector(queryVec []float64, topK int) ([]Memory, error) {
 	return results, nil
 }
 
+// FindSimilarEmbedding returns the most similar existing embedding above threshold.
+// excludeID is the calling memory's own ID so it doesn't match itself.
+func (s *Store) FindSimilarEmbedding(excludeID string, vec []float64, threshold float64) (matchID string, matchVec []float64, found bool) {
+	rows, err := s.db.Query(`SELECT memory_id, vector FROM embeddings WHERE memory_id != ?`, excludeID)
+	if err != nil {
+		return "", nil, false
+	}
+	defer rows.Close()
+
+	bestScore := 0.0
+	bestID := ""
+	var bestVec []float64
+
+	for rows.Next() {
+		var memID, vecJSON string
+		if err := rows.Scan(&memID, &vecJSON); err != nil {
+			continue
+		}
+		var v []float64
+		if err := json.Unmarshal([]byte(vecJSON), &v); err != nil {
+			continue
+		}
+		if score := cosineSimilarity(vec, v); score > bestScore {
+			bestScore = score
+			bestID = memID
+			bestVec = v
+		}
+	}
+
+	if bestScore >= threshold {
+		return bestID, bestVec, true
+	}
+	return "", nil, false
+}
+
+// MergeIntoExisting blends newVec into the existing memory's embedding using EMA,
+// then deletes the duplicate (dropID) from all tables.
+func (s *Store) MergeIntoExisting(keepID, dropID string, newVec []float64, alpha float64) error {
+	// Load existing vector
+	var vecJSON string
+	if err := s.db.QueryRow(`SELECT vector FROM embeddings WHERE memory_id = ?`, keepID).Scan(&vecJSON); err != nil {
+		return err
+	}
+	var oldVec []float64
+	if err := json.Unmarshal([]byte(vecJSON), &oldVec); err != nil {
+		return err
+	}
+
+	// EMA blend + L2 normalize
+	merged := l2Normalize(emaBlend(oldVec, newVec, alpha))
+	mergedJSON, err := json.Marshal(merged)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	tx.Exec(`UPDATE embeddings SET vector = ? WHERE memory_id = ?`, string(mergedJSON), keepID)
+	tx.Exec(`DELETE FROM embeddings WHERE memory_id = ?`, dropID)
+	tx.Exec(`DELETE FROM tfidf_index WHERE memory_id = ?`, dropID)
+	tx.Exec(`DELETE FROM trigrams WHERE memory_id = ?`, dropID)
+	tx.Exec(`DELETE FROM memories WHERE id = ?`, dropID)
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpVersion()
+	return nil
+}
+
+// l2Normalize returns a unit-length copy of v. Returns v unchanged if norm is zero.
+func l2Normalize(v []float64) []float64 {
+	var norm float64
+	for _, x := range v {
+		norm += x * x
+	}
+	norm = math.Sqrt(norm)
+	if norm == 0 {
+		return v
+	}
+	out := make([]float64, len(v))
+	for i, x := range v {
+		out[i] = x / norm
+	}
+	return out
+}
+
+// emaBlend returns alpha*old + (1-alpha)*new (before normalization).
+func emaBlend(old, new []float64, alpha float64) []float64 {
+	out := make([]float64, len(old))
+	for i := range old {
+		out[i] = alpha*old[i] + (1-alpha)*new[i]
+	}
+	return out
+}
+
 func cosineSimilarity(a, b []float64) float64 {
 	if len(a) != len(b) || len(a) == 0 {
 		return 0
@@ -1565,4 +1933,215 @@ func cosineSimilarity(a, b []float64) float64 {
 		return 0
 	}
 	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
+}
+
+// ---- Phase 2: Consolidation ------------------------------------------------
+
+// MemoriesForConsolidation returns unconsolidated memories older than minAgeDays
+// that have vector embeddings — the input set for the consolidation worker.
+func (s *Store) MemoriesForConsolidation(minAgeDays int) ([]MemoryWithVector, error) {
+	rows, err := s.db.Query(`
+		SELECT e.memory_id, e.vector, m.content, m.source, m.tags, m.created_at, m.times_hit, m.confidence_state, m.confidence_score
+		FROM embeddings e
+		JOIN memories m ON m.id = e.memory_id
+		WHERE COALESCE(m.consolidated, 0) = 0
+		  AND m.created_at < datetime('now', printf('-%d days', ?))
+		ORDER BY m.created_at ASC
+	`, minAgeDays)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []MemoryWithVector
+	for rows.Next() {
+		var mv MemoryWithVector
+		var vecJSON string
+		if err := rows.Scan(&mv.ID, &vecJSON, &mv.Content, &mv.Source, &mv.Tags, &mv.CreatedAt, &mv.TimesHit, &mv.ConfidenceState, &mv.ConfidenceScore); err != nil {
+			continue
+		}
+		if err := json.Unmarshal([]byte(vecJSON), &mv.Vector); err != nil {
+			continue
+		}
+		results = append(results, mv)
+	}
+	return results, rows.Err()
+}
+
+// MarkConsolidated marks memories as consolidated so they are excluded from
+// future consolidation sweeps.
+func (s *Store) MarkConsolidated(ids []string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		tx.Exec(`UPDATE memories SET consolidated = 1 WHERE id = ?`, id)
+	}
+	return tx.Commit()
+}
+
+// SaveConsolidation records the consolidation event: which sources were merged
+// into which summary memory.
+func (s *Store) SaveConsolidation(id, summaryID string, sourceIDs []string, topic string) error {
+	b, _ := json.Marshal(sourceIDs)
+	_, err := s.db.Exec(
+		`INSERT INTO consolidations (id, summary_id, source_ids, topic) VALUES (?, ?, ?, ?)`,
+		id, summaryID, string(b), topic,
+	)
+	return err
+}
+
+// LogKnowledgeGap records a low-confidence recall query for proactive gap detection.
+func (s *Store) LogKnowledgeGap(query string, maxScore float64) error {
+	_, err := s.db.Exec(`INSERT INTO knowledge_gaps (query, max_score) VALUES (?, ?)`, query, maxScore)
+	return err
+}
+
+// ListKnowledgeGaps returns recent low-confidence queries, newest first.
+func (s *Store) ListKnowledgeGaps(limit int) ([]KnowledgeGap, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`
+		SELECT id, query, max_score, queried_at FROM knowledge_gaps
+		ORDER BY queried_at DESC LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var gaps []KnowledgeGap
+	for rows.Next() {
+		var g KnowledgeGap
+		if err := rows.Scan(&g.ID, &g.Query, &g.MaxScore, &g.QueriedAt); err != nil {
+			continue
+		}
+		gaps = append(gaps, g)
+	}
+	return gaps, rows.Err()
+}
+
+// UpdateMemory replaces a memory's content and resets its consolidated flag.
+// Caller is responsible for re-indexing via IndexMemory after this call.
+func (s *Store) UpdateMemory(id, content string) error {
+	h := hash(content)
+	_, err := s.db.Exec(
+		`UPDATE memories SET content = ?, content_hash = ?, consolidated = 0 WHERE id = ?`,
+		content, h, id,
+	)
+	if err == nil {
+		s.bumpVersion()
+	}
+	return err
+}
+
+// UpdateConfidence sets confidence state and score for a memory directly.
+func (s *Store) UpdateConfidence(id, state string, score float64) error {
+	_, err := s.db.Exec(
+		`UPDATE memories SET confidence_state = ?, confidence_score = ? WHERE id = ?`,
+		state, score, id,
+	)
+	if err == nil {
+		s.bumpVersion()
+	}
+	return err
+}
+
+// ConfidenceSweep runs the nightly age-based state promotions:
+//   - tentative → established  (hits ≥ EstablishedMinHits AND age ≥ EstablishedMinDays)
+//   - established → authoritative (hits ≥ AuthoritativeMinHits AND age ≥ AuthoritativeMinDays)
+//
+// Returns the number of memories promoted.
+func (s *Store) ConfidenceSweep(t confidence.Thresholds) (int, error) {
+	promoted := 0
+
+	// tentative → established
+	res, err := s.db.Exec(`
+		UPDATE memories
+		SET confidence_state = ?, confidence_score = ?
+		WHERE confidence_state = ?
+		  AND times_hit >= ?
+		  AND (julianday('now') - julianday(created_at)) >= ?
+	`, confidence.StateEstablished, confidence.ScoreEstablished,
+		confidence.StateTentative, t.EstablishedMinHits, t.EstablishedMinDays)
+	if err == nil {
+		n, _ := res.RowsAffected()
+		promoted += int(n)
+	}
+
+	// established → authoritative
+	res, err = s.db.Exec(`
+		UPDATE memories
+		SET confidence_state = ?, confidence_score = ?
+		WHERE confidence_state = ?
+		  AND times_hit >= ?
+		  AND (julianday('now') - julianday(created_at)) >= ?
+	`, confidence.StateAuthoritative, confidence.ScoreAuthoritative,
+		confidence.StateEstablished, t.AuthoritativeMinHits, t.AuthoritativeMinDays)
+	if err == nil {
+		n, _ := res.RowsAffected()
+		promoted += int(n)
+	}
+
+	return promoted, nil
+}
+
+// ---- Phase 3: Reconsolidation ----------------------------------------------
+
+// SaveReconsolidation archives the current content of memoryID, then replaces it
+// with newContent. The caller should re-index and re-embed after this call.
+func (s *Store) SaveReconsolidation(memoryID, newContent, reason string) error {
+	var oldContent string
+	if err := s.db.QueryRow(`SELECT content FROM memories WHERE id = ?`, memoryID).Scan(&oldContent); err != nil {
+		return fmt.Errorf("memory %s not found: %w", memoryID, err)
+	}
+	if _, err := s.db.Exec(
+		`INSERT INTO reconsolidations (memory_id, old_content, new_content, reason) VALUES (?, ?, ?, ?)`,
+		memoryID, oldContent, newContent, reason,
+	); err != nil {
+		return err
+	}
+	// The old memory is superseded — mark it deprecated so it is excluded from recall,
+	// and close its validity interval (Phase 14) to record when it stopped being true.
+	s.db.Exec(
+		`UPDATE memories SET confidence_state = ?, confidence_score = ?, valid_until = CURRENT_TIMESTAMP WHERE id = ?`,
+		confidence.StateDeprecated, confidence.ScoreDeprecated, memoryID,
+	)
+	return s.UpdateMemory(memoryID, newContent)
+}
+
+// ListReconsolidations returns recent reconsolidation events, newest first.
+func (s *Store) ListReconsolidations(limit int) ([]Reconsolidation, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.db.Query(
+		`SELECT id, memory_id, old_content, new_content, reason, created_at
+		 FROM reconsolidations ORDER BY created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var results []Reconsolidation
+	for rows.Next() {
+		var r Reconsolidation
+		if err := rows.Scan(&r.ID, &r.MemoryID, &r.OldContent, &r.NewContent, &r.Reason, &r.CreatedAt); err != nil {
+			continue
+		}
+		results = append(results, r)
+	}
+	return results, nil
+}
+
+// RollbackReconsolidation restores a memory to its pre-reconsolidation content.
+// Returns the memory ID and restored content so the caller can re-index.
+func (s *Store) RollbackReconsolidation(id int64) (memoryID, restoredContent string, err error) {
+	if err = s.db.QueryRow(
+		`SELECT memory_id, old_content FROM reconsolidations WHERE id = ?`, id,
+	).Scan(&memoryID, &restoredContent); err != nil {
+		return "", "", fmt.Errorf("reconsolidation %d not found: %w", id, err)
+	}
+	return memoryID, restoredContent, s.UpdateMemory(memoryID, restoredContent)
 }

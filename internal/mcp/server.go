@@ -61,6 +61,20 @@ func (s *Server) Start() error {
 		mcp.WithString("id", mcp.Required(), mcp.Description("Memory ID to delete")),
 	), s.forget)
 
+	srv.AddTool(mcp.NewTool("mark_used",
+		mcp.WithDescription("Mark recalled memories as actually used in your answer, boosting their future ranking. Pass the IDs (from recall results) you relied on."),
+		mcp.WithArray("ids", mcp.Required(), mcp.Description("Memory IDs that were used")),
+	), s.markUsed)
+
+	srv.AddTool(mcp.NewTool("brain_index",
+		mcp.WithDescription("Self-describing map of what the brain knows: top topics, available skills, and red-line rules. Cheap (<1k tokens). Call at session start to discover what's knowable before recall()."),
+	), s.brainIndex)
+
+	srv.AddTool(mcp.NewTool("list_skills",
+		mcp.WithDescription("List stored skills/SOPs (procedures with trigger keywords + pitfalls). Save one with remember(..., tags=[\"skill\"])."),
+		mcp.WithNumber("limit", mcp.Description("Max skills to return (default 25)")),
+	), s.listSkills)
+
 	srv.AddTool(mcp.NewTool("brain_status",
 		mcp.WithDescription("Show memory count and brain health."),
 	), s.status)
@@ -132,6 +146,26 @@ func (s *Server) Start() error {
 		mcp.WithNumber("days", mcp.Description("How many days back (default 30)")),
 	), s.episodeTimeline)
 
+	srv.AddTool(mcp.NewTool("trigger_consolidation",
+		mcp.WithDescription("Run sleep-phase consolidation: clusters similar memories and summarizes them into richer meta-memories. Reduces memory bloat. Run when brain has 1000+ memories."),
+	), s.triggerConsolidation)
+
+	srv.AddTool(mcp.NewTool("list_gaps",
+		mcp.WithDescription("Show recent low-confidence recall queries (knowledge gaps). Use these to decide what topics to ingest next."),
+		mcp.WithNumber("limit", mcp.Description("Number of gaps to return (default 20)")),
+	), s.listGaps)
+
+	srv.AddTool(mcp.NewTool("update_memory",
+		mcp.WithDescription("Update an existing memory's content (reconsolidation). Use when a memory is stale, incorrect, or needs correction."),
+		mcp.WithString("id", mcp.Required(), mcp.Description("Memory ID to update (from recall results)")),
+		mcp.WithString("content", mcp.Required(), mcp.Description("New content to replace the old memory with")),
+	), s.updateMemory)
+
+	srv.AddTool(mcp.NewTool("list_reconsolidations",
+		mcp.WithDescription("Show recent automatic memory updates (reconsolidations). Use to audit what memories were auto-updated and roll back if incorrect."),
+		mcp.WithNumber("limit", mcp.Description("Number of events to return (default 20)")),
+	), s.listReconsolidations)
+
 	return server.ServeStdio(srv)
 }
 
@@ -149,17 +183,49 @@ func (s *Server) recall(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		return mcp.NewToolResultError("Brain server not running. Start with: ./brain serve"), nil
 	}
 
-	var results []map[string]interface{}
-	json.Unmarshal(data, &results)
-	if len(results) == 0 {
-		return mcp.NewToolResultText("No memories found for: " + query), nil
+	var result struct {
+		Memories        []map[string]interface{} `json:"memories"`
+		ConfidenceState string                   `json:"confidence_state"`
+		ConfidenceNote  string                   `json:"confidence_note"`
+		ConflictNote    string                   `json:"conflict_note"`
+		TopScore        float64                  `json:"top_score"`
+	}
+	json.Unmarshal(data, &result)
+
+	if len(result.Memories) == 0 {
+		out := "No memories found for: " + query
+		if result.ConfidenceNote != "" {
+			out += "\n⚠️  " + result.ConfidenceNote
+		}
+		return mcp.NewToolResultText(out), nil
 	}
 
-	out := fmt.Sprintf("Found %d memories:\n\n", len(results))
-	for i, r := range results {
-		out += fmt.Sprintf("[%d] score:%.3f\n%v\nsource: %v\n\n",
-			i+1, toFloat(r["score"]), r["content"], r["source"])
+	out := fmt.Sprintf("Found %d memories (top_score: %.3f):\n\n", len(result.Memories), result.TopScore)
+	for i, r := range result.Memories {
+		content := fmt.Sprint(r["content"])
+		source := fmt.Sprint(r["source"])
+		// Truncate ingested URL content only — user memories (manual/session/extracted) are
+		// already compact and must not be shortened (accuracy loss > token saving).
+		if strings.HasPrefix(source, "http") && len(content) > 600 {
+			content = truncateToSentence(content, 600) + " ↩ [truncated — call ingest_url(source) for full]"
+		}
+		out += fmt.Sprintf("[%d] score:%.3f\n%s\nsource: %s\n\n",
+			i+1, toFloat(r["score"]), content, source)
 	}
+
+	// Append confidence note for uncertain/gap states
+	switch result.ConfidenceState {
+	case "uncertain":
+		out += "⚠️  " + result.ConfidenceNote
+	case "gap":
+		out += "🔍 " + result.ConfidenceNote
+	}
+
+	// P20: read-time contradiction warning, if the auditor flagged any returned pair.
+	if result.ConflictNote != "" {
+		out += "\n⚠️  " + result.ConflictNote
+	}
+
 	return mcp.NewToolResultText(out), nil
 }
 
@@ -176,7 +242,7 @@ func (s *Server) remember(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 
 	var result map[string]string
 	json.Unmarshal(data, &result)
-	return mcp.NewToolResultText("Saved. ID: " + result["id"]), nil
+	return mcp.NewToolResultText("✅ Saved. ID: " + result["id"]), nil
 }
 
 func (s *Server) ingestURL(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -195,7 +261,7 @@ func (s *Server) ingestURL(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 
 	var result map[string]interface{}
 	json.Unmarshal(data, &result)
-	return mcp.NewToolResultText(fmt.Sprintf("Ingested %v chunks from %s", result["saved"], rawURL)), nil
+	return mcp.NewToolResultText(fmt.Sprintf("✅ Ingested %v chunks from %s", result["saved"], rawURL)), nil
 }
 
 func (s *Server) forget(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -206,6 +272,54 @@ func (s *Server) forget(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	return mcp.NewToolResultText("🗑️ Deleted: " + id), nil
 }
 
+func (s *Server) markUsed(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	ids := toStringSlice(req.Params.Arguments["ids"])
+	if len(ids) == 0 {
+		return mcp.NewToolResultError("ids is required"), nil
+	}
+	body, _ := json.Marshal(map[string]interface{}{"ids": ids})
+	data, err := s.post(s.api+"/mark-used", body)
+	if err != nil {
+		return mcp.NewToolResultError("Failed: " + err.Error()), nil
+	}
+	var result map[string]interface{}
+	json.Unmarshal(data, &result)
+	return mcp.NewToolResultText(fmt.Sprintf("✅ Marked %v memories as used", result["marked"])), nil
+}
+
+func (s *Server) brainIndex(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	data, err := s.get(s.api + "/index")
+	if err != nil {
+		return mcp.NewToolResultError("Brain server not running. Start with: ./brain serve"), nil
+	}
+	var result struct {
+		Index string `json:"index"`
+	}
+	json.Unmarshal(data, &result)
+	return mcp.NewToolResultText(result.Index), nil
+}
+
+func (s *Server) listSkills(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	limit := 25
+	if v, ok := req.Params.Arguments["limit"].(float64); ok && v > 0 {
+		limit = int(v)
+	}
+	data, err := s.get(fmt.Sprintf("%s/skills?limit=%d", s.api, limit))
+	if err != nil {
+		return mcp.NewToolResultError("Brain server not running. Start with: ./brain serve"), nil
+	}
+	var skills []map[string]interface{}
+	json.Unmarshal(data, &skills)
+	if len(skills) == 0 {
+		return mcp.NewToolResultText("No skills stored yet. Save one with remember(..., tags=[\"skill\"])."), nil
+	}
+	out := fmt.Sprintf("Found %d skills:\n\n", len(skills))
+	for i, sk := range skills {
+		out += fmt.Sprintf("[%d] %v\n%v\n\n", i+1, sk["id"], sk["content"])
+	}
+	return mcp.NewToolResultText(out), nil
+}
+
 func (s *Server) status(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	data, err := s.get(s.api + "/stats")
 	if err != nil {
@@ -213,14 +327,32 @@ func (s *Server) status(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	}
 	var stats map[string]interface{}
 	json.Unmarshal(data, &stats)
-	return mcp.NewToolResultText(fmt.Sprintf(
-		"Brain Status\n"+
+	search := "Hybrid BM25 + TF-IDF + Trigram + RRF"
+	if v, ok := stats["search"].(string); ok && v != "" {
+		search = v
+	}
+	out := fmt.Sprintf(
+		"🧠 Brain Status\n"+
 			"  Memories:     %v\n"+
 			"  Added today:  %v\n"+
 			"  Total runs:   %v\n"+
-			"  Search:       BM25 + SQLite FTS5 (free, local)",
-		stats["total_memories"], stats["added_today"], stats["total_runs"],
-	)), nil
+			"  Search:       %s (local)",
+		stats["total_memories"], stats["added_today"], stats["total_runs"], search,
+	)
+	if tokens, ok := stats["tokens"].(map[string]interface{}); ok {
+		out += fmt.Sprintf(
+			"\n\n  Session tokens (est.)\n"+
+				"    Recall:      %v\n"+
+				"    Store:       %v\n"+
+				"    Extracted:   %v\n"+
+				"    Total:       %v  (%v)\n"+
+				"    Session age: %v min",
+			tokens["recall_tokens"], tokens["store_tokens"],
+			tokens["extract_tokens"], tokens["total_tokens"],
+			tokens["est_cost_usd"], tokens["session_age_min"],
+		)
+	}
+	return mcp.NewToolResultText(out), nil
 }
 
 func (s *Server) listJobs(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -237,9 +369,9 @@ func (s *Server) listJobs(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	for _, j := range jobs {
 		status := "⏸ disabled"
 		if en, _ := j["enabled"].(bool); en {
-			status = "enabled"
+			status = "✅ enabled"
 			if run, _ := j["running"].(bool); run {
-				status = "running"
+				status = "🔄 running"
 			}
 		}
 		out += fmt.Sprintf("• %v [%v] %s  cron: %v\n", j["name"], j["type"], status, j["cron"])
@@ -315,7 +447,7 @@ func (s *Server) addSynonym(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if _, err := s.post(s.api+"/synonyms", body); err != nil {
 		return mcp.NewToolResultError("Failed: " + err.Error()), nil
 	}
-	return mcp.NewToolResultText(fmt.Sprintf("Added: %q → %q", term, alias)), nil
+	return mcp.NewToolResultText(fmt.Sprintf("✅ Added: %q → %q", term, alias)), nil
 }
 
 func (s *Server) removeSynonym(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -342,7 +474,7 @@ func (s *Server) saveSession(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	}
 	var result map[string]string
 	json.Unmarshal(data, &result)
-	return mcp.NewToolResultText("Session saved. ID: " + result["id"]), nil
+	return mcp.NewToolResultText("✅ Session saved. ID: " + result["id"]), nil
 }
 
 func (s *Server) recentSessions(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -390,7 +522,7 @@ func (s *Server) logEpisode(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 	var result map[string]string
 	json.Unmarshal(data, &result)
-	return mcp.NewToolResultText(fmt.Sprintf("Episode logged [%s]: %s", eventType, title)), nil
+	return mcp.NewToolResultText(fmt.Sprintf("✅ Episode logged [%s]: %s", eventType, title)), nil
 }
 
 func (s *Server) recallEpisodes(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -527,4 +659,123 @@ func toStringSlice(v interface{}) []string {
 		}
 	}
 	return out
+}
+
+// ---- Phase 2: Consolidation & Gaps -----------------------------------------
+
+func (s *Server) triggerConsolidation(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	data, err := s.post(s.api+"/consolidate/trigger", []byte(`{}`))
+	if err != nil {
+		return mcp.NewToolResultError("Brain server not running: " + err.Error()), nil
+	}
+	var result map[string]interface{}
+	json.Unmarshal(data, &result)
+	if e, ok := result["error"].(string); ok {
+		return mcp.NewToolResultError(e), nil
+	}
+	n := result["clusters_consolidated"]
+	return mcp.NewToolResultText(fmt.Sprintf("🧹 Consolidation complete: %v cluster(s) merged into meta-memories", n)), nil
+}
+
+func (s *Server) listGaps(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	limit := 20
+	if v, ok := req.Params.Arguments["limit"].(float64); ok && v > 0 {
+		limit = int(v)
+	}
+	data, err := s.get(fmt.Sprintf("%s/gaps?limit=%d", s.api, limit))
+	if err != nil {
+		return mcp.NewToolResultError("Brain server not running"), nil
+	}
+	var gaps []map[string]interface{}
+	json.Unmarshal(data, &gaps)
+	if len(gaps) == 0 {
+		return mcp.NewToolResultText("✅ No knowledge gaps — brain has confident answers for all recent queries."), nil
+	}
+	out := fmt.Sprintf("⚠️  %d knowledge gap(s) detected:\n\n", len(gaps))
+	for i, g := range gaps {
+		out += fmt.Sprintf("[%d] score:%.3f  %q\n    queried: %v\n",
+			i+1, toFloat(g["max_score"]), g["query"], g["queried_at"])
+	}
+	out += "\nConsider ingesting articles on these topics."
+	return mcp.NewToolResultText(out), nil
+}
+
+func (s *Server) updateMemory(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	id, _ := req.Params.Arguments["id"].(string)
+	content, _ := req.Params.Arguments["content"].(string)
+	if id == "" || content == "" {
+		return mcp.NewToolResultError("id and content are required"), nil
+	}
+	body, _ := json.Marshal(map[string]string{"id": id, "content": content})
+	data, err := s.patch(s.api+"/memories", body)
+	if err != nil {
+		return mcp.NewToolResultError("Failed: " + err.Error()), nil
+	}
+	var result map[string]interface{}
+	json.Unmarshal(data, &result)
+	if e, ok := result["error"].(string); ok {
+		return mcp.NewToolResultError(e), nil
+	}
+	return mcp.NewToolResultText("✅ Memory updated and re-indexed: " + id), nil
+}
+
+func (s *Server) listReconsolidations(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	limit := 20
+	if v, ok := req.Params.Arguments["limit"].(float64); ok && v > 0 {
+		limit = int(v)
+	}
+	data, err := s.get(fmt.Sprintf("%s/reconsolidations?limit=%d", s.api, limit))
+	if err != nil {
+		return mcp.NewToolResultError("Brain server not running"), nil
+	}
+	var items []map[string]interface{}
+	json.Unmarshal(data, &items)
+	if len(items) == 0 {
+		return mcp.NewToolResultText("No automatic reconsolidations recorded yet."), nil
+	}
+	out := fmt.Sprintf("🔄 %d reconsolidation(s):\n\n", len(items))
+	for i, r := range items {
+		out += fmt.Sprintf("[%d] id:%v  memory:%v\n    reason: %v\n    at: %v\n    old: %v\n    new: %v\n\n",
+			i+1, r["id"], r["memory_id"], r["reason"], r["created_at"],
+			truncate(fmt.Sprint(r["old_content"]), 80),
+			truncate(fmt.Sprint(r["new_content"]), 80))
+	}
+	out += "Use rollback API (POST /reconsolidations/rollback {\"id\":N}) to revert any entry."
+	return mcp.NewToolResultText(out), nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+// truncateToSentence cuts s to at most n bytes at the last sentence boundary
+// found past the halfway mark, falling back to a hard cut if none exists.
+func truncateToSentence(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	sub := s[:n]
+	for _, sep := range []string{". ", ".\n", "! ", "? "} {
+		if idx := strings.LastIndex(sub, sep); idx > n/2 {
+			return strings.TrimSpace(s[:idx+len(sep)]) + "..."
+		}
+	}
+	return strings.TrimSpace(sub) + "..."
+}
+
+func (s *Server) patch(url string, body []byte) ([]byte, error) {
+	req, err := http.NewRequest("PATCH", url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
 }

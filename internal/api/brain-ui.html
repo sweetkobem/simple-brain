@@ -1,0 +1,1197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🧠 Brain</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: #f5f5f5;
+    color: #1a1a1a;
+    min-height: 100vh;
+  }
+
+  /* Header */
+  .header {
+    background: #fff;
+    border-bottom: 1px solid #e0e0e0;
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  .logo { font-size: 20px; font-weight: 700; color: #1a1a1a; text-decoration: none; }
+  .logo span { color: #6c47ff; }
+  .search-bar {
+    flex: 1;
+    max-width: 600px;
+    display: flex;
+    gap: 8px;
+  }
+  .search-bar input {
+    flex: 1;
+    padding: 8px 14px;
+    border: 1.5px solid #e0e0e0;
+    border-radius: 8px;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  .search-bar input:focus { border-color: #6c47ff; }
+  .btn {
+    padding: 8px 16px;
+    border: none;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 0.15s;
+  }
+  .btn:hover { opacity: 0.85; }
+  .btn-primary { background: #6c47ff; color: #fff; }
+  .btn-secondary { background: #f0f0f0; color: #333; }
+  .btn-danger { background: #ff4545; color: #fff; font-size: 12px; padding: 5px 10px; }
+  .btn-sm { padding: 5px 10px; font-size: 12px; }
+
+  .stats-bar {
+    margin-left: auto;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    font-size: 13px;
+    color: #666;
+    white-space: nowrap;
+  }
+  .status-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: #22c55e;
+    display: inline-block;
+    margin-right: 4px;
+  }
+  .status-dot.offline { background: #ef4444; }
+
+  /* Token budget pill */
+  .token-pill { display: flex; align-items: center; gap: 8px; cursor: default; }
+  .token-bar { width: 60px; height: 6px; background: #eee; border-radius: 3px; overflow: hidden; }
+  .token-bar-fill { display: block; height: 100%; width: 0; background: #22c55e; transition: width 0.3s, background 0.3s; }
+  .token-pct { font-family: monospace; }
+  .token-pill.warn .token-bar-fill { background: #f59e0b; }
+  .token-pill.warn .token-pct { color: #d97706; }
+  .token-pill.over .token-bar-fill { background: #ef4444; }
+  .token-pill.over .token-pct { color: #dc2626; font-weight: 600; }
+
+  /* Tabs */
+  .tabs {
+    background: #fff;
+    border-bottom: 1px solid #e0e0e0;
+    padding: 0 24px;
+    display: flex;
+    gap: 0;
+    position: sticky;
+    top: 57px;
+    z-index: 99;
+  }
+  .tab {
+    padding: 12px 18px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #666;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    transition: all 0.15s;
+    user-select: none;
+  }
+  .tab:hover { color: #1a1a1a; }
+  .tab.active { color: #6c47ff; border-bottom-color: #6c47ff; }
+
+  /* Main content */
+  .main { max-width: 900px; margin: 0 auto; padding: 24px 16px; }
+
+  /* Panel */
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  /* Cards */
+  .card {
+    background: #fff;
+    border: 1px solid #e8e8e8;
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 12px;
+    transition: box-shadow 0.15s;
+  }
+  .card:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+
+  .card-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: #1a1a1a;
+    margin-bottom: 4px;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .card-meta {
+    font-size: 12px;
+    color: #888;
+    margin-bottom: 8px;
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .card-source {
+    color: #6c47ff;
+    text-decoration: none;
+    max-width: 300px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card-source:hover { text-decoration: underline; }
+  .card-content {
+    font-size: 13px;
+    color: #444;
+    line-height: 1.6;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .card-footer {
+    margin-top: 10px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .tags { display: flex; gap: 4px; flex-wrap: wrap; }
+  .tag {
+    background: #f0edff;
+    color: #6c47ff;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 20px;
+    cursor: pointer;
+  }
+  .tag:hover { background: #e0d9ff; }
+  .score-badge {
+    background: #f5f5f5;
+    color: #666;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 20px;
+    font-family: monospace;
+  }
+
+  /* Disabled button state */
+  .btn:disabled { opacity: 0.35; cursor: not-allowed; }
+
+  /* Confidence state badges */
+  .conf-badge { font-size: 10px; padding: 1px 6px; border-radius: 10px; font-weight: 500; white-space: nowrap; }
+  .conf-new           { background: #f5f5f5; color: #999; }
+  .conf-tentative     { background: #fef3c7; color: #d97706; }
+  .conf-established   { background: #dcfce7; color: #16a34a; }
+  .conf-authoritative { background: #ede9fe; color: #7c3aed; }
+  .conf-deprecated    { background: #fee2e2; color: #dc2626; }
+
+  /* Empty state */
+  .empty {
+    text-align: center;
+    padding: 60px 20px;
+    color: #aaa;
+  }
+  .empty-icon { font-size: 48px; margin-bottom: 12px; }
+  .empty p { font-size: 14px; }
+
+  /* Section header */
+  .section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+  .section-title { font-size: 15px; font-weight: 600; color: #333; }
+  .section-count { font-size: 13px; color: #888; }
+
+  /* Loading */
+  .loading {
+    text-align: center;
+    padding: 40px;
+    color: #aaa;
+    font-size: 14px;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    background: #1a1a1a;
+    color: #fff;
+    padding: 12px 20px;
+    border-radius: 8px;
+    font-size: 13px;
+    z-index: 1000;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: all 0.2s;
+    max-width: 320px;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.success { background: #22c55e; }
+  .toast.error { background: #ef4444; }
+
+  /* Ingest form */
+  .form-group { margin-bottom: 16px; }
+  .form-label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; color: #333; }
+  .form-input, .form-textarea {
+    width: 100%;
+    padding: 10px 14px;
+    border: 1.5px solid #e0e0e0;
+    border-radius: 8px;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.15s;
+    font-family: inherit;
+  }
+  .form-input:focus, .form-textarea:focus { border-color: #6c47ff; }
+  .form-textarea { resize: vertical; min-height: 100px; }
+
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  @media (max-width: 640px) { .two-col { grid-template-columns: 1fr; } }
+
+  /* Jobs table */
+  .table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .table th {
+    text-align: left;
+    padding: 10px 12px;
+    font-weight: 600;
+    color: #555;
+    border-bottom: 1px solid #e8e8e8;
+    background: #fafafa;
+  }
+  .table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid #f0f0f0;
+    vertical-align: middle;
+  }
+  .table tr:hover td { background: #fafafa; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 20px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .badge-success { background: #dcfce7; color: #16a34a; }
+  .badge-error { background: #fee2e2; color: #dc2626; }
+  .badge-running { background: #fef3c7; color: #d97706; }
+  .badge-rss { background: #f0edff; color: #6c47ff; }
+  .badge-url { background: #e0f2fe; color: #0369a1; }
+
+  /* Episode timeline */
+  .timeline { position: relative; }
+  .timeline-item {
+    display: flex;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .timeline-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    flex-shrink: 0;
+    background: #f0edff;
+  }
+  .timeline-body { flex: 1; }
+  .timeline-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+  .timeline-desc { font-size: 13px; color: #555; margin-bottom: 6px; }
+  .timeline-meta { font-size: 12px; color: #999; }
+
+  /* Search hero (when no query) */
+  .search-hero {
+    text-align: center;
+    padding: 60px 20px 40px;
+  }
+  .search-hero h1 { font-size: 32px; margin-bottom: 8px; }
+  .search-hero p { color: #666; font-size: 15px; margin-bottom: 32px; }
+  .search-hero-bar {
+    max-width: 560px;
+    margin: 0 auto;
+    display: flex;
+    gap: 8px;
+  }
+  .search-hero-bar input {
+    flex: 1;
+    padding: 14px 18px;
+    border: 1.5px solid #e0e0e0;
+    border-radius: 10px;
+    font-size: 15px;
+    outline: none;
+    transition: border-color 0.15s;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+  }
+  .search-hero-bar input:focus { border-color: #6c47ff; }
+  .search-hero-bar .btn { padding: 14px 24px; font-size: 15px; }
+</style>
+</head>
+<body>
+
+<!-- Header -->
+<div class="header">
+  <a class="logo" href="#" onclick="showPanel('search')">🧠 <span>Brain</span></a>
+  <div class="search-bar" id="headerSearch" style="display:none">
+    <input type="text" id="headerSearchInput" placeholder="Search memories..." onkeydown="if(event.key==='Enter') doSearch()">
+    <button class="btn btn-primary" onclick="doSearch()">Search</button>
+  </div>
+  <div class="stats-bar">
+    <select id="brainSelect" onchange="switchBrain(this.value)"
+      style="font-size:12px;padding:4px 8px;border:1px solid #e0e0e0;border-radius:6px;background:#fff;color:#333;cursor:pointer">
+      <option value="http://localhost:8080">brain-tech (8080)</option>
+      <option value="http://localhost:8081">brain-personal (8081)</option>
+    </select>
+    <span><span class="status-dot" id="statusDot"></span><span id="statusText">connecting...</span></span>
+    <span id="memoryCount">—</span>
+    <span id="todayCount" style="color:#22c55e"></span>
+    <span class="token-pill" id="tokenBudget" style="display:none">
+      <span>🎫 <span id="tokenUsed">0</span> / <span id="tokenMax">0</span></span>
+      <span class="token-bar"><span class="token-bar-fill" id="tokenBarFill"></span></span>
+      <span class="token-pct" id="tokenPct"></span>
+      <span id="tokenCost"></span>
+    </span>
+  </div>
+</div>
+
+<!-- Tabs -->
+<div class="tabs">
+  <div class="tab active" onclick="showPanel('search')" id="tab-search">🔍 Search</div>
+  <div class="tab" onclick="showPanel('browse')" id="tab-browse">📚 Browse</div>
+  <div class="tab" onclick="showPanel('episodes')" id="tab-episodes">📅 Episodes</div>
+  <div class="tab" onclick="showPanel('graph')" id="tab-graph">🕸 Graph</div>
+  <div class="tab" onclick="showPanel('jobs')" id="tab-jobs">⚙️ Jobs</div>
+  <div class="tab" onclick="showPanel('ingest')" id="tab-ingest">➕ Add</div>
+</div>
+
+<!-- Main -->
+<div class="main">
+
+  <!-- Search Panel -->
+  <div class="panel active" id="panel-search">
+    <div id="searchHero">
+      <div class="search-hero">
+        <h1>🧠 Brain</h1>
+        <p>Search your knowledge base</p>
+        <div class="search-hero-bar">
+          <input type="text" id="heroSearchInput" placeholder="What do you want to know?" autofocus
+            onkeydown="if(event.key==='Enter') doSearch()">
+          <button class="btn btn-primary" onclick="doSearch()">Search</button>
+        </div>
+      </div>
+    </div>
+    <div id="searchResults" style="display:none">
+      <div class="section-header">
+        <span class="section-title" id="searchResultTitle">Results</span>
+        <span class="section-count" id="searchResultCount"></span>
+      </div>
+      <div id="resultsList"></div>
+    </div>
+  </div>
+
+  <!-- Browse Panel -->
+  <div class="panel" id="panel-browse">
+    <div class="section-header">
+      <span class="section-title">All Memories</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input type="text" class="form-input" id="browseFilter" placeholder="Filter current page..."
+          style="width:200px;padding:6px 12px;font-size:13px" oninput="filterBrowse()">
+        <span class="section-count" id="browseCount"></span>
+        <button class="btn btn-secondary btn-sm" onclick="loadBrowse(true)">↻</button>
+      </div>
+    </div>
+    <div class="card" style="padding:0;overflow:hidden">
+      <table class="table" id="browseTable">
+        <thead>
+          <tr>
+            <th style="width:45%">Content</th>
+            <th style="width:20%">Source</th>
+            <th style="width:15%">Tags</th>
+            <th style="width:10%">Date</th>
+            <th style="width:10%"></th>
+          </tr>
+        </thead>
+        <tbody id="browseBody">
+          <tr><td colspan="5" class="loading">Loading...</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div style="display:flex;justify-content:center;gap:12px;margin-top:16px;align-items:center">
+      <button class="btn btn-secondary btn-sm" id="browsePrev" onclick="browsePage(-1)">← Prev</button>
+      <span id="browsePaging" style="font-size:13px;color:#666"></span>
+      <button class="btn btn-secondary btn-sm" id="browseNext" onclick="browsePage(1)">Next →</button>
+    </div>
+  </div>
+
+  <!-- Episodes Panel -->
+  <div class="panel" id="panel-episodes">
+    <div class="section-header">
+      <span class="section-title">Episode Timeline</span>
+      <div style="display:flex;gap:8px">
+        <select class="form-input" id="episodeDays" onchange="loadEpisodes()"
+          style="width:120px;padding:6px 10px;font-size:13px">
+          <option value="7">Last 7 days</option>
+          <option value="30" selected>Last 30 days</option>
+          <option value="90">Last 90 days</option>
+          <option value="365">Last year</option>
+        </select>
+      </div>
+    </div>
+    <div class="timeline" id="episodeList"><div class="loading">Loading episodes...</div></div>
+  </div>
+
+  <!-- Graph Panel -->
+  <div class="panel" id="panel-graph">
+    <div class="section-header">
+      <span class="section-title">Knowledge Graph</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span class="section-count" id="graphCount"></span>
+        <button class="btn btn-secondary btn-sm" onclick="loadGraph()">↻ Refresh</button>
+      </div>
+    </div>
+    <div class="card" style="padding:0;overflow:hidden;position:relative">
+      <canvas id="graphCanvas" style="display:block;width:100%;height:560px;cursor:grab"></canvas>
+      <div id="graphLegend" style="position:absolute;top:10px;left:10px;background:rgba(255,255,255,0.92);border:1px solid #eee;border-radius:8px;padding:8px 10px;font-size:11px;color:#555"></div>
+      <div id="graphEmpty" class="empty" style="display:none;position:absolute;inset:0;align-items:center;justify-content:center;flex-direction:column"></div>
+    </div>
+    <p style="font-size:12px;color:#999;margin-top:8px">Drag nodes to rearrange · hover to highlight links · click a node to search its memories · size = mentions, color = kind</p>
+  </div>
+
+  <!-- Jobs Panel -->
+  <div class="panel" id="panel-jobs">
+    <div class="section-header">
+      <span class="section-title">Scheduler Jobs</span>
+      <button class="btn btn-secondary btn-sm" onclick="loadJobs()">↻ Refresh</button>
+    </div>
+    <div class="card" style="padding:0;overflow:hidden;margin-bottom:24px">
+      <table class="table" id="jobsTable">
+        <thead>
+          <tr>
+            <th>Name</th><th>Type</th><th>Next Run</th><th>Status</th><th></th>
+          </tr>
+        </thead>
+        <tbody id="jobsBody"><tr><td colspan="5" class="loading">Loading...</td></tr></tbody>
+      </table>
+    </div>
+    <div class="section-header">
+      <span class="section-title">Recent History</span>
+      <span class="section-count" id="historyCount"></span>
+    </div>
+    <div class="card" style="padding:0;overflow:hidden">
+      <table class="table">
+        <thead>
+          <tr><th>Job</th><th>Saved</th><th>Status</th><th>Ran At</th></tr>
+        </thead>
+        <tbody id="historyBody"><tr><td colspan="4" class="loading">Loading...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Ingest Panel -->
+  <div class="panel" id="panel-ingest">
+    <div class="two-col">
+      <!-- Ingest URL -->
+      <div>
+        <div class="section-header"><span class="section-title">Crawl a URL</span></div>
+        <div class="card">
+          <div class="form-group">
+            <label class="form-label">URL</label>
+            <input class="form-input" id="ingestURL" type="url" placeholder="https://go.dev/blog/">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Tags (comma separated)</label>
+            <input class="form-input" id="ingestTags" placeholder="docs, golang, tutorial">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Depth</label>
+            <select class="form-input" id="ingestDepth">
+              <option value="1">1 — single page</option>
+              <option value="2" selected>2 — follow links</option>
+              <option value="3">3 — deep crawl</option>
+            </select>
+          </div>
+          <button class="btn btn-primary" onclick="doIngest()" style="width:100%">🕷 Crawl</button>
+        </div>
+      </div>
+      <!-- Remember -->
+      <div>
+        <div class="section-header"><span class="section-title">Save a Memory</span></div>
+        <div class="card">
+          <div class="form-group">
+            <label class="form-label">Content</label>
+            <textarea class="form-textarea" id="rememberContent"
+              placeholder="We decided to use ReplacingMergeTree for SCD Type 2 because..." rows="5"></textarea>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Source (optional)</label>
+            <input class="form-input" id="rememberSource" placeholder="https://... or 'manual'">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Tags (comma separated)</label>
+            <input class="form-input" id="rememberTags" placeholder="decision, clickhouse">
+          </div>
+          <button class="btn btn-primary" onclick="doRemember()" style="width:100%">💾 Save Memory</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script>
+let API = window.location.protocol === 'file:'
+  ? 'http://localhost:8080'
+  : window.location.origin;
+
+function switchBrain(url) {
+  API = url;
+  browsePageIdx = 0;
+  browseTotal = 0;
+  browseCurrentData = [];
+  loadStats();
+}
+
+// ── Utils ────────────────────────────────────────────────
+
+function $(id) { return document.getElementById(id); }
+
+function toast(msg, type = '') {
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (type ? ' ' + type : '');
+  setTimeout(() => el.className = 'toast', 3000);
+}
+
+function relativeTime(dateStr) {
+  const d = new Date(dateStr);
+  const diff = Math.floor((Date.now() - d) / 1000);
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return Math.floor(diff/60) + 'm ago';
+  if (diff < 86400) return Math.floor(diff/3600) + 'h ago';
+  if (diff < 2592000) return Math.floor(diff/86400) + 'd ago';
+  return d.toLocaleDateString();
+}
+
+function truncate(str, n) {
+  return str.length > n ? str.slice(0, n) + '…' : str;
+}
+
+function parseTags(str) {
+  return str.split(',').map(t => t.trim()).filter(Boolean);
+}
+
+const episodeIcon = {
+  bug: '🐛', decision: '🏛', discovery: '💡',
+  lesson: '📚', change: '🔄', meeting: '📋', architecture: '🏗'
+};
+
+// ── Stats ────────────────────────────────────────────────
+
+async function loadStats() {
+  try {
+    const [health, stats] = await Promise.all([
+      fetch(API + '/health').then(r => r.json()),
+      fetch(API + '/stats').then(r => r.json())
+    ]);
+    $('statusDot').className = 'status-dot';
+    $('statusText').textContent = 'online';
+    $('memoryCount').textContent = (stats.total_memories || 0).toLocaleString() + ' memories';
+    if (stats.added_today > 0) {
+      $('todayCount').textContent = '+' + stats.added_today + ' today';
+    }
+    renderTokenBudget(stats.tokens);
+  } catch {
+    $('statusDot').className = 'status-dot offline';
+    $('statusText').textContent = 'offline';
+  }
+}
+
+function fmtTokens(n) {
+  return n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n);
+}
+
+function renderTokenBudget(t) {
+  const pill = $('tokenBudget');
+  if (!t || !t.budget) { pill.style.display = 'none'; return; }
+  const used = t.total_tokens || 0;
+  const max = t.budget;
+  const pct = Math.round(used / max * 100);
+  $('tokenUsed').textContent = fmtTokens(used);
+  $('tokenMax').textContent = fmtTokens(max);
+  $('tokenPct').textContent = pct + '%';
+  $('tokenCost').textContent = t.est_cost_usd || '';
+  $('tokenBarFill').style.width = Math.min(100, pct) + '%';
+  pill.classList.toggle('warn', pct >= 75 && pct < 100);
+  pill.classList.toggle('over', pct >= 100);
+  pill.title = `Recall ${t.recall_tokens} · Store ${t.store_tokens} · Extract ${t.extract_tokens}\n`
+    + `Total ${used} / ${max} budget · ${t.est_cost_usd} · session ${t.session_age_min}m`;
+  pill.style.display = 'flex';
+}
+
+// ── Panels ───────────────────────────────────────────────
+
+function showPanel(name) {
+  if (graphAnim) { cancelAnimationFrame(graphAnim); graphAnim = null; }
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  $('panel-' + name).classList.add('active');
+  $('tab-' + name).classList.add('active');
+
+  const showHeader = name !== 'search';
+  $('headerSearch').style.display = showHeader ? 'flex' : 'none';
+
+  if (name === 'browse') loadBrowse();
+  if (name === 'episodes') loadEpisodes();
+  if (name === 'graph') loadGraph();
+  if (name === 'jobs') loadJobs();
+}
+
+// ── Search ───────────────────────────────────────────────
+
+function doSearch() {
+  const q = ($('heroSearchInput').value || $('headerSearchInput').value).trim();
+  if (!q) return;
+  $('heroSearchInput').value = q;
+  $('headerSearchInput').value = q;
+  runSearch(q);
+}
+
+async function runSearch(q) {
+  $('searchHero').style.display = 'none';
+  $('searchResults').style.display = 'block';
+  $('searchResultTitle').textContent = 'Results for "' + q + '"';
+  $('resultsList').innerHTML = '<div class="loading">Searching...</div>';
+  $('searchResultCount').textContent = '';
+
+  try {
+    const results = await fetch(API + '/recall?q=' + encodeURIComponent(q) + '&top_k=10').then(r => r.json());
+    $('searchResultCount').textContent = results.length + ' results';
+    if (!results.length) {
+      $('resultsList').innerHTML = '<div class="empty"><div class="empty-icon">🔍</div><p>No results for "' + q + '"</p></div>';
+      return;
+    }
+    $('resultsList').innerHTML = results.map(m => memoryCard(m, true)).join('');
+  } catch {
+    $('resultsList').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>Brain server not reachable</p></div>';
+  }
+}
+
+function searchTag(tag) {
+  $('heroSearchInput').value = tag;
+  $('headerSearchInput').value = tag;
+  showPanel('search');
+  runSearch(tag);
+}
+
+// ── Memory Card ──────────────────────────────────────────
+
+function memoryCard(m, showScore) {
+  const title = textPreview(m.content) || 'Memory';
+  const tags = m.tags ? m.tags.split(',').map(t => t.trim()).filter(Boolean) : [];
+  const tagHTML = tags.map(t =>
+    `<span class="tag" onclick="searchTag('${t}')">${t}</span>`
+  ).join('');
+
+  return `
+    <div class="card" id="card-${m.id}">
+      <div class="card-title">${escHtml(title)}</div>
+      <div class="card-meta">
+        ${m.source ? `<a class="card-source" href="${escHtml(m.source)}" target="_blank">${escHtml(truncate(m.source, 60))}</a>` : ''}
+        <span>${relativeTime(m.created_at)}</span>
+        ${m.times_hit ? `<span>recalled ${m.times_hit}×</span>` : ''}
+        ${showScore && m.score ? `<span class="score-badge">${m.score.toFixed(4)}</span>` : ''}
+      </div>
+      <div class="card-content">${escHtml(m.content.slice(0, 400))}</div>
+      <div class="card-footer">
+        <div class="tags">${tagHTML}</div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\`${escAttr(m.content)}\`)">Copy</button>
+          <button class="btn btn-danger" onclick="doForget('${m.id}')">Forget</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ── Browse ───────────────────────────────────────────────
+
+let browsePageIdx = 0;
+const browsePageSize = 50;
+let browseTotal = 0;
+let browseCurrentData = [];
+
+async function loadBrowse(force = false) {
+  $('browseBody').innerHTML = '<tr><td colspan="5" class="loading">Loading...</td></tr>';
+  $('browsePrev').disabled = true;
+  $('browseNext').disabled = true;
+  try {
+    const offset = browsePageIdx * browsePageSize;
+    const res = await fetch(`${API}/memories?limit=${browsePageSize}&offset=${offset}`).then(r => r.json());
+    browseTotal = res.total || 0;
+    browseCurrentData = res.memories || [];
+    renderBrowseTable();
+  } catch {
+    $('browseBody').innerHTML = '<tr><td colspan="5" class="loading">⚠️ Could not load memories</td></tr>';
+  }
+}
+
+function filterBrowse() {
+  renderBrowseTable();
+}
+
+function browsePage(dir) {
+  const totalPages = Math.ceil(browseTotal / browsePageSize);
+  const next = browsePageIdx + dir;
+  if (next < 0 || next >= totalPages) return;
+  browsePageIdx = next;
+  loadBrowse();
+}
+
+const confClass = { new:'conf-new', tentative:'conf-tentative', established:'conf-established', authoritative:'conf-authoritative', deprecated:'conf-deprecated' };
+
+function renderBrowseTable() {
+  const filter = $('browseFilter').value.toLowerCase().trim();
+  const page = filter
+    ? browseCurrentData.filter(m =>
+        (m.content && m.content.toLowerCase().includes(filter)) ||
+        (m.tags && m.tags.toLowerCase().includes(filter)))
+    : browseCurrentData;
+
+  const totalPages = Math.ceil(browseTotal / browsePageSize);
+  $('browseCount').textContent = filter
+    ? `${page.length} match · ${browseTotal.toLocaleString()} total`
+    : `${browseTotal.toLocaleString()} total`;
+
+  if (!page.length) {
+    $('browseBody').innerHTML = '<tr><td colspan="5" style="text-align:center;padding:40px;color:#aaa">No memories found</td></tr>';
+    $('browsePaging').textContent = filter ? '(filtered)' : '';
+    $('browsePrev').disabled = browsePageIdx === 0;
+    $('browseNext').disabled = true;
+    return;
+  }
+
+  $('browseBody').innerHTML = page.map(m => {
+    const preview = textPreview(m.content);
+    const tags = m.tags ? m.tags.split(',').map(t => t.trim()).filter(Boolean) : [];
+    const tagHTML = tags.slice(0, 3).map(t =>
+      `<span class="tag" style="font-size:10px;padding:1px 6px" onclick="searchTag('${escHtml(t)}')">${escHtml(t)}</span>`
+    ).join('');
+    const source = m.source
+      ? `<a class="card-source" href="${escHtml(m.source)}" target="_blank" style="font-size:12px">${escHtml(truncate(m.source.replace(/https?:\/\//, ''), 30))}</a>`
+      : '<span style="color:#ccc">—</span>';
+    const cs = m.confidence_state || 'new';
+    const confBadge = `<span class="conf-badge ${confClass[cs] || 'conf-new'}">${cs}</span>`;
+
+    return `<tr>
+      <td style="font-size:13px;max-width:0">
+        <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(preview)}</div>
+      </td>
+      <td>${source}</td>
+      <td><div class="tags">${tagHTML}</div></td>
+      <td style="font-size:12px;color:#888;white-space:nowrap">${confBadge}<br>${relativeTime(m.created_at)}</td>
+      <td>
+        <div style="display:flex;gap:4px">
+          <button class="btn btn-secondary btn-sm" onclick="copyToClipboard(\`${escAttr(m.content)}\`)">Copy</button>
+          <button class="btn btn-danger" onclick="doForget('${m.id}')">✕</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('');
+
+  $('browsePaging').textContent = `Page ${browsePageIdx + 1} of ${totalPages || 1}`;
+  $('browsePrev').disabled = browsePageIdx === 0;
+  $('browseNext').disabled = (browsePageIdx + 1) >= totalPages;
+}
+
+// ── Episodes ─────────────────────────────────────────────
+
+async function loadEpisodes() {
+  $('episodeList').innerHTML = '<div class="loading">Loading...</div>';
+  const days = $('episodeDays').value;
+  try {
+    const episodes = await fetch(API + '/episodes/timeline?days=' + days).then(r => r.json());
+    if (!episodes.length) {
+      $('episodeList').innerHTML = '<div class="empty"><div class="empty-icon">📅</div><p>No episodes in this period</p></div>';
+      return;
+    }
+    $('episodeList').innerHTML = episodes.reverse().map(ep => {
+      const icon = episodeIcon[ep.event_type] || '📌';
+      const entities = (ep.entities || []).map(e =>
+        `<span class="tag">${escHtml(e)}</span>`).join('');
+      return `
+        <div class="timeline-item">
+          <div class="timeline-icon">${icon}</div>
+          <div class="timeline-body">
+            <div class="timeline-title">${escHtml(ep.title)}</div>
+            ${ep.description ? `<div class="timeline-desc">${escHtml(ep.description)}</div>` : ''}
+            <div class="tags" style="margin-bottom:6px">${entities}</div>
+            <div class="timeline-meta">
+              <span class="badge badge-${ep.event_type === 'bug' ? 'error' : 'success'}">${ep.event_type}</span>
+              ${ep.project ? ` · ${escHtml(ep.project)}` : ''}
+              · ${relativeTime(ep.occurred_at)}
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+  } catch {
+    $('episodeList').innerHTML = '<div class="empty"><div class="empty-icon">⚠️</div><p>Could not load episodes</p></div>';
+  }
+}
+
+// ── Graph ────────────────────────────────────────────────
+
+let graphAnim = null;
+let graphResize = null;
+
+const kindColors = {
+  concept: '#6c47ff', table: '#0369a1', service: '#16a34a', company: '#d97706',
+  team: '#db2777', person: '#0891b2', tool: '#7c3aed', project: '#ca8a04', file: '#0d9488'
+};
+function kindColor(k) { return kindColors[k] || '#64748b'; }
+
+async function loadGraph() {
+  if (graphAnim) { cancelAnimationFrame(graphAnim); graphAnim = null; }
+  const canvas = $('graphCanvas');
+  try {
+    const data = await fetch(API + '/graph?limit=200').then(r => r.json());
+    const nodes = data.nodes || [];
+    const edges = data.edges || [];
+    $('graphCount').textContent = `${nodes.length} entities · ${edges.length} relations`;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!nodes.length) {
+      $('graphLegend').innerHTML = '';
+      $('graphEmpty').style.display = 'flex';
+      $('graphEmpty').innerHTML = '<div class="empty-icon">🕸</div><p>No graph yet — entities are extracted from memories over time</p>';
+      return;
+    }
+    $('graphEmpty').style.display = 'none';
+    initGraphSim(canvas, nodes, edges);
+  } catch {
+    $('graphCount').textContent = '';
+    $('graphEmpty').style.display = 'flex';
+    $('graphEmpty').innerHTML = '<div class="empty-icon">⚠️</div><p>Could not load graph</p>';
+  }
+}
+
+function initGraphSim(canvas, rawNodes, rawEdges) {
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  function resize() {
+    const cw = canvas.clientWidth || 800, ch = canvas.clientHeight || 560;
+    canvas.width = cw * dpr; canvas.height = ch * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: cw, h: ch };
+  }
+  let { w, h } = resize();
+
+  const byId = {};
+  const nodes = rawNodes.map((n, i) => {
+    const a = i / rawNodes.length * Math.PI * 2;
+    const o = {
+      ...n,
+      x: w / 2 + Math.cos(a) * Math.min(w, h) * 0.3,
+      y: h / 2 + Math.sin(a) * Math.min(w, h) * 0.3,
+      vx: 0, vy: 0, r: 6 + Math.min(18, (n.mem_count || 1) * 3)
+    };
+    byId[n.id] = o; return o;
+  });
+  const edges = rawEdges.map(e => ({ ...e, s: byId[e.src], t: byId[e.dst] })).filter(e => e.s && e.t);
+  const linked = (a, b) => edges.some(e => (e.s === a && e.t === b) || (e.s === b && e.t === a));
+
+  const kinds = [...new Set(nodes.map(n => n.kind || ''))];
+  $('graphLegend').innerHTML = kinds.map(k =>
+    `<div style="display:flex;align-items:center;gap:6px;margin:2px 0">
+       <span style="width:10px;height:10px;border-radius:50%;background:${kindColor(k)};display:inline-block"></span>${escHtml(k || 'other')}</div>`
+  ).join('');
+
+  let alpha = 1, dragging = null, hover = null, dragMoved = false, downX = 0, downY = 0;
+
+  function step() {
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i], b = nodes[j];
+        let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy || 0.01;
+        const d = Math.sqrt(d2), f = 1400 / d2;
+        const fx = dx / d * f, fy = dy / d * f;
+        a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
+      }
+    }
+    for (const e of edges) {
+      let dx = e.t.x - e.s.x, dy = e.t.y - e.s.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 0.01, f = (d - 90) * 0.01;
+      const fx = dx / d * f, fy = dy / d * f;
+      e.s.vx += fx; e.s.vy += fy; e.t.vx -= fx; e.t.vy -= fy;
+    }
+    for (const n of nodes) {
+      n.vx += (w / 2 - n.x) * 0.001; n.vy += (h / 2 - n.y) * 0.001;
+      if (n === dragging) { n.vx = 0; n.vy = 0; continue; }
+      n.vx *= 0.85; n.vy *= 0.85;
+      n.x += n.vx * alpha; n.y += n.vy * alpha;
+      n.x = Math.max(n.r, Math.min(w - n.r, n.x));
+      n.y = Math.max(n.r, Math.min(h - n.r, n.y));
+    }
+    alpha = Math.max(0.05, alpha * 0.995);
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, w, h);
+    ctx.lineWidth = 1; ctx.font = '10px sans-serif';
+    for (const e of edges) {
+      const hl = hover && (e.s === hover || e.t === hover);
+      ctx.strokeStyle = hl ? '#b3a3ff' : '#e2e2ea';
+      ctx.beginPath(); ctx.moveTo(e.s.x, e.s.y); ctx.lineTo(e.t.x, e.t.y); ctx.stroke();
+      if (hl) { ctx.fillStyle = '#999'; ctx.fillText(e.kind, (e.s.x + e.t.x) / 2, (e.s.y + e.t.y) / 2); }
+    }
+    for (const n of nodes) {
+      ctx.globalAlpha = (hover && hover !== n && !linked(hover, n)) ? 0.3 : 1;
+      ctx.beginPath(); ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+      ctx.fillStyle = kindColor(n.kind); ctx.fill();
+      if (n.r > 9 || n === hover) {
+        ctx.fillStyle = '#333';
+        ctx.font = (n === hover ? '600 ' : '') + '11px sans-serif';
+        ctx.fillText(n.name, n.x + n.r + 3, n.y + 3);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function frame() { step(); draw(); graphAnim = requestAnimationFrame(frame); }
+
+  function nodeAt(x, y) {
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const n = nodes[i], dx = x - n.x, dy = y - n.y;
+      if (dx * dx + dy * dy <= (n.r + 3) * (n.r + 3)) return n;
+    }
+    return null;
+  }
+  function pos(ev) { const r = canvas.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top }; }
+
+  canvas.onmousedown = ev => {
+    const p = pos(ev), n = nodeAt(p.x, p.y);
+    downX = p.x; downY = p.y; dragMoved = false;
+    if (n) { dragging = n; canvas.style.cursor = 'grabbing'; alpha = Math.max(alpha, 0.3); }
+  };
+  canvas.onmousemove = ev => {
+    const p = pos(ev);
+    if (dragging) {
+      dragging.x = p.x; dragging.y = p.y; dragging.vx = 0; dragging.vy = 0;
+      if (Math.abs(p.x - downX) > 3 || Math.abs(p.y - downY) > 3) dragMoved = true;
+    } else {
+      hover = nodeAt(p.x, p.y);
+      canvas.style.cursor = hover ? 'pointer' : 'grab';
+    }
+  };
+  canvas.onmouseup = () => {
+    if (dragging && !dragMoved) searchTag(dragging.name);
+    dragging = null; canvas.style.cursor = 'grab';
+  };
+  canvas.onmouseleave = () => { dragging = null; hover = null; };
+
+  if (graphResize) window.removeEventListener('resize', graphResize);
+  graphResize = () => { const r = resize(); w = r.w; h = r.h; alpha = Math.max(alpha, 0.3); };
+  window.addEventListener('resize', graphResize);
+
+  frame();
+}
+
+// ── Jobs ─────────────────────────────────────────────────
+
+async function loadJobs() {
+  try {
+    const [jobs, history] = await Promise.all([
+      fetch(API + '/jobs').then(r => r.json()),
+      fetch(API + '/history?limit=20').then(r => r.json())
+    ]);
+
+    $('jobsBody').innerHTML = jobs.map(j => {
+      const nextRun = j.next_run ? relativeTime(j.next_run).replace('ago', '').trim() : '—';
+      const statusBadge = j.running
+        ? '<span class="badge badge-running">running</span>'
+        : '<span class="badge badge-success">idle</span>';
+      return `<tr>
+        <td><strong>${escHtml(j.name)}</strong></td>
+        <td><span class="badge badge-${j.type}">${j.type}</span></td>
+        <td>${escHtml(j.next_run ? new Date(j.next_run).toLocaleString() : '—')}</td>
+        <td>${statusBadge}</td>
+        <td><button class="btn btn-secondary btn-sm" onclick="triggerJob('${j.name}')">▶ Run</button></td>
+      </tr>`;
+    }).join('');
+
+    $('historyCount').textContent = history.length + ' recent runs';
+    $('historyBody').innerHTML = history.map(h => {
+      const badge = h.status === 'success'
+        ? `<span class="badge badge-success">✓ +${h.saved}</span>`
+        : `<span class="badge badge-error">✗ error</span>`;
+      return `<tr>
+        <td>${escHtml(h.job_name)}</td>
+        <td>${h.saved}</td>
+        <td>${badge}</td>
+        <td>${relativeTime(h.ran_at)}</td>
+      </tr>`;
+    }).join('');
+  } catch {
+    $('jobsBody').innerHTML = '<tr><td colspan="5" class="loading">Could not load jobs</td></tr>';
+  }
+}
+
+async function triggerJob(name) {
+  try {
+    await fetch(API + '/jobs/trigger', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name })
+    });
+    toast('▶ ' + name + ' triggered', 'success');
+    setTimeout(loadJobs, 1500);
+  } catch {
+    toast('Failed to trigger ' + name, 'error');
+  }
+}
+
+// ── Ingest ───────────────────────────────────────────────
+
+async function doIngest() {
+  const url = $('ingestURL').value.trim();
+  const tags = parseTags($('ingestTags').value);
+  const depth = parseInt($('ingestDepth').value);
+  if (!url) { toast('URL is required', 'error'); return; }
+
+  toast('Crawling ' + url + '...');
+  try {
+    const res = await fetch(API + '/ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, depth, tags })
+    }).then(r => r.json());
+
+    toast(`✓ Saved ${res.saved} chunks from ${url}`, 'success');
+    $('ingestURL').value = '';
+    $('ingestTags').value = '';
+    browseCurrentData = [];
+    loadStats();
+  } catch {
+    toast('Ingest failed', 'error');
+  }
+}
+
+async function doRemember() {
+  const content = $('rememberContent').value.trim();
+  const source = $('rememberSource').value.trim();
+  const tags = parseTags($('rememberTags').value);
+  if (!content) { toast('Content is required', 'error'); return; }
+
+  try {
+    await fetch(API + '/remember', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, source, tags })
+    });
+    toast('✓ Memory saved', 'success');
+    $('rememberContent').value = '';
+    $('rememberSource').value = '';
+    $('rememberTags').value = '';
+    browseCurrentData = [];
+    loadStats();
+  } catch {
+    toast('Failed to save memory', 'error');
+  }
+}
+
+// ── Forget ───────────────────────────────────────────────
+
+async function doForget(id) {
+  if (!confirm('Delete this memory?')) return;
+  try {
+    await fetch(API + '/forget?id=' + id, { method: 'DELETE' });
+    const el = $('card-' + id);
+    if (el) el.remove();
+    browseCurrentData = browseCurrentData.filter(m => m.id !== id);
+    browseTotal = Math.max(0, browseTotal - 1);
+    renderBrowseTable();
+    loadStats();
+    toast('Memory deleted');
+  } catch {
+    toast('Failed to delete', 'error');
+  }
+}
+
+// ── Clipboard ────────────────────────────────────────────
+
+function copyToClipboard(text) {
+  navigator.clipboard.writeText(text).then(() => toast('Copied!', 'success'));
+}
+
+// ── Security helpers ─────────────────────────────────────
+
+// Strip HTML tags and decode common entities — used for previewing crawled content
+function stripHtml(str) {
+  return String(str)
+    .replace(/<[^>]+>/g, ' ')       // remove tags
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/\s+/g, ' ')           // collapse whitespace
+    .trim();
+}
+
+// Extract a readable preview: scan lines until we find one with real text
+function textPreview(content, maxLen = 80) {
+  for (const line of content.split('\n')) {
+    const clean = stripHtml(line.replace(/^#+\s*/, '')).trim();
+    if (clean.length > 8) return clean.slice(0, maxLen);   // skip very short/empty lines
+  }
+  return stripHtml(content).slice(0, maxLen) || '(no text)';
+}
+
+function escHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escAttr(str) {
+  return String(str).replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$');
+}
+
+// ── Init ─────────────────────────────────────────────────
+
+// Set brain selector to match current origin
+const _sel = $('brainSelect');
+if (_sel) {
+  const _match = Array.from(_sel.options).find(o => o.value === API);
+  if (_match) _sel.value = _match.value;
+}
+
+loadStats();
+setInterval(loadStats, 30000);
+</script>
+</body>
+</html>

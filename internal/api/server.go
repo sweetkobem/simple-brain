@@ -1,16 +1,21 @@
 package api
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"brain/internal/config"
 	"brain/internal/scheduler"
 	"brain/internal/store"
 )
+
+//go:embed brain-ui.html
+var uiHTML []byte
 
 type Server struct {
 	cfg   *config.Config
@@ -38,13 +43,72 @@ func New(cfg *config.Config, st *store.Store, sched *scheduler.Scheduler) *Serve
 	s.mux.HandleFunc("GET /episodes", s.recallEpisodes)
 	s.mux.HandleFunc("POST /episodes", s.logEpisode)
 	s.mux.HandleFunc("GET /episodes/timeline", s.episodeTimeline)
+	s.mux.HandleFunc("GET /memories", s.listMemories)
+	s.mux.HandleFunc("GET /ui", s.serveUI)
+	s.mux.HandleFunc("GET /ui/", s.serveUI)
+	s.mux.HandleFunc("POST /consolidate/trigger", s.triggerConsolidation)
+	s.mux.HandleFunc("GET /gaps", s.listGaps)
+	s.mux.HandleFunc("PATCH /memories", s.updateMemory)
+	s.mux.HandleFunc("GET /reconsolidations", s.listReconsolidations)
+	s.mux.HandleFunc("POST /reconsolidations/rollback", s.rollbackReconsolidation)
+	s.mux.HandleFunc("GET /conflicts", s.listConflicts)
+	s.mux.HandleFunc("POST /mark-used", s.markUsed)
+	s.mux.HandleFunc("GET /index", s.brainIndex)
+	s.mux.HandleFunc("GET /skills", s.listSkills)
+	s.mux.HandleFunc("GET /graph", s.graph)
 	return s
 }
 
 func (s *Server) Start() error {
 	addr := fmt.Sprintf(":%d", s.cfg.Server.Port)
 	log.Printf("🌐 API listening on http://localhost%s", addr)
-	return http.ListenAndServe(addr, s.mux)
+	log.Printf("   UI:     http://localhost%s/ui", addr)
+	return http.ListenAndServe(addr, corsMiddleware(s.mux))
+}
+
+func (s *Server) listMemories(w http.ResponseWriter, r *http.Request) {
+	memories, err := s.store.AllMemories()
+	if err != nil {
+		fail(w, err.Error(), 500)
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	total := len(memories)
+	// newest first
+	for i, j := 0, len(memories)-1; i < j; i, j = i+1, j-1 {
+		memories[i], memories[j] = memories[j], memories[i]
+	}
+	if offset >= total {
+		ok(w, map[string]interface{}{"total": total, "memories": []struct{}{}})
+		return
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	ok(w, map[string]interface{}{"total": total, "memories": memories[offset:end]})
+}
+
+func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(uiHTML)
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func ok(w http.ResponseWriter, v interface{}) {
@@ -62,13 +126,18 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	st := s.store.Stats()
 	ok(w, map[string]interface{}{
 		"status":   "ok",
-		"search":   "BM25 + SQLite FTS5",
+		"search":   config.SearchLabel(s.cfg.Vector.Enabled),
 		"memories": st["total_memories"],
 	})
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
-	ok(w, s.store.Stats())
+	stats := s.store.Stats()
+	stats["search"] = config.SearchLabel(s.cfg.Vector.Enabled)
+	if tokens := s.sched.TokenSummary(); tokens != nil {
+		stats["tokens"] = tokens
+	}
+	ok(w, stats)
 }
 
 func (s *Server) recall(w http.ResponseWriter, r *http.Request) {
@@ -78,15 +147,24 @@ func (s *Server) recall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	topK, _ := strconv.Atoi(r.URL.Query().Get("top_k"))
-	results, err := s.sched.Recall(q, topK)
+	// Phase 14: optional historical query — ?as_of=2026-04-01 or RFC3339.
+	var asOf time.Time
+	if v := r.URL.Query().Get("as_of"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			asOf = t
+		} else if t, err := time.Parse("2006-01-02", v); err == nil {
+			asOf = t
+		}
+	}
+	result, err := s.sched.RecallWithState(q, topK, asOf)
 	if err != nil {
 		fail(w, err.Error(), 500)
 		return
 	}
-	if results == nil {
-		results = []store.Memory{}
+	if result.Memories == nil {
+		result.Memories = []store.Memory{}
 	}
-	ok(w, results)
+	ok(w, result)
 }
 
 func (s *Server) remember(w http.ResponseWriter, r *http.Request) {
@@ -289,5 +367,129 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok(w, history)
+}
+
+// ---- Phase 2: Consolidation & Gaps -----------------------------------------
+
+func (s *Server) triggerConsolidation(w http.ResponseWriter, r *http.Request) {
+	n, err := s.sched.TriggerConsolidation(r.Context())
+	if err != nil {
+		fail(w, err.Error(), 500)
+		return
+	}
+	ok(w, map[string]interface{}{"clusters_consolidated": n})
+}
+
+func (s *Server) listGaps(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	gaps, err := s.sched.ListGaps(limit)
+	if err != nil {
+		fail(w, err.Error(), 500)
+		return
+	}
+	if gaps == nil {
+		gaps = []store.KnowledgeGap{}
+	}
+	ok(w, gaps)
+}
+
+func (s *Server) updateMemory(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID      string `json:"id"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" || req.Content == "" {
+		fail(w, "id and content are required", 400)
+		return
+	}
+	if err := s.sched.UpdateMemory(req.ID, req.Content); err != nil {
+		fail(w, err.Error(), 500)
+		return
+	}
+	ok(w, map[string]string{"updated": req.ID})
+}
+
+func (s *Server) listReconsolidations(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.sched.ListReconsolidations(limit)
+	if err != nil {
+		fail(w, err.Error(), 500)
+		return
+	}
+	if items == nil {
+		ok(w, []struct{}{})
+		return
+	}
+	ok(w, items)
+}
+
+// ---- Phase 15: Consistency auditor -----------------------------------------
+
+func (s *Server) listConflicts(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.sched.ListConflicts(limit)
+	if err != nil {
+		fail(w, err.Error(), 500)
+		return
+	}
+	if items == nil {
+		ok(w, []struct{}{})
+		return
+	}
+	ok(w, items)
+}
+
+// markUsed records explicit usefulness for memory IDs (P24).
+func (s *Server) markUsed(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.IDs) == 0 {
+		fail(w, "ids is required", 400)
+		return
+	}
+	ok(w, map[string]int{"marked": s.sched.MarkUsed(req.IDs)})
+}
+
+// brainIndex returns the self-describing L1 index (P25).
+func (s *Server) brainIndex(w http.ResponseWriter, r *http.Request) {
+	ok(w, map[string]string{"index": s.sched.BuildIndex()})
+}
+
+// graph returns a snapshot of the knowledge graph (entities + relations) for the UI.
+func (s *Server) graph(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	nodes, edges, err := s.store.GraphSnapshot(limit)
+	if err != nil {
+		fail(w, err.Error(), 500)
+		return
+	}
+	ok(w, map[string]interface{}{"nodes": nodes, "edges": edges})
+}
+
+// listSkills returns stored skill memories (P26).
+func (s *Server) listSkills(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	skills := s.sched.ListSkills(limit)
+	if skills == nil {
+		ok(w, []struct{}{})
+		return
+	}
+	ok(w, skills)
+}
+
+func (s *Server) rollbackReconsolidation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == 0 {
+		fail(w, "id is required", 400)
+		return
+	}
+	if err := s.sched.RollbackReconsolidation(req.ID); err != nil {
+		fail(w, err.Error(), 500)
+		return
+	}
+	ok(w, map[string]interface{}{"rolled_back": req.ID})
 }
 

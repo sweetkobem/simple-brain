@@ -1,0 +1,122 @@
+[
+  {
+    "query": "ClickHouse remote join cluster not found error fix subquery",
+    "expected_tag": "lesson",
+    "expected_in_top_k": 3,
+    "category": "bug"
+  },
+  {
+    "query": "ReplacingMergeTree FINAL keyword deduplication SELECT query",
+    "expected_tag": "clickhouse",
+    "expected_in_top_k": 3,
+    "category": "factual"
+  },
+  {
+    "query": "memory decay exponential score age days lambda",
+    "expected_tag": "decision",
+    "expected_in_top_k": 3,
+    "category": "decision"
+  },
+  {
+    "query": "qwen3 phi3 mini model replacement ollama extraction",
+    "expected_tag": "decision",
+    "expected_in_top_k": 3,
+    "category": "decision"
+  },
+  {
+    "query": "background reembed goroutine simultaneous bug fix",
+    "expected_tag": "bug",
+    "expected_in_top_k": 3,
+    "category": "bug"
+  },
+  {
+    "query": "brain serve MCP config BRAIN_CONFIG env var mcp.json",
+    "expected_tag": "lesson",
+    "expected_in_top_k": 3,
+    "category": "factual"
+  },
+  {
+    "query": "Claude Code OAuth env var account switching automation undocumented",
+    "expected_tag": "lesson",
+    "expected_in_top_k": 3,
+    "category": "factual"
+  },
+  {
+    "query": "session table purge expired rows TTL",
+    "expected_tag": "bug",
+    "expected_in_top_k": 3,
+    "category": "bug"
+  },
+  {
+    "query": "ClickHouse materialized view aggregation incremental",
+    "expected_tag": "clickhouse",
+    "expected_in_top_k": 3,
+    "category": "factual"
+  },
+  {
+    "query": "LLM reasoning reinforcement learning papers 2025",
+    "expected_tag": "research",
+    "expected_in_top_k": 3,
+    "category": "research"
+  },
+  {
+    "query": "Python data engineering pipeline libraries 2026",
+    "expected_tag": "engineering",
+    "expected_in_top_k": 3,
+    "category": "research"
+  },
+  {
+    "query": "ClickHouse index performance skip granule bloom filter",
+    "expected_tag": "clickhouse",
+    "expected_in_top_k": 3,
+    "category": "factual"
+  },
+  {
+    "query": "semantic dedup EMA merge cosine similarity embedding",
+    "expected_tag": "experience",
+    "expected_in_top_k": 5,
+    "category": "factual"
+  },
+  {
+    "query": "PACE self-evolution prompt agent episode classification",
+    "expected_tag": "research",
+    "expected_in_top_k": 3,
+    "category": "research"
+  },
+  {
+    "query": "Prefect Airflow migration Kubernetes Helm data pipeline",
+    "expected_tag": "decision",
+    "expected_in_top_k": 5,
+    "category": "decision"
+  },
+  {
+    "query": "consolidation sleep phase clustering nightly meta-memory",
+    "expected_tag": "experience",
+    "expected_in_top_k": 5,
+    "category": "factual"
+  },
+  {
+    "query": "ClickHouse MergeTree partition ORDER BY primary key design",
+    "expected_tag": "clickhouse",
+    "expected_in_top_k": 3,
+    "category": "factual"
+  },
+  {
+    "query": "metabase API card question dashboard create SQL",
+    "expected_tag": "metabase",
+    "expected_in_top_k": 3,
+    "category": "factual"
+  },
+  {
+    "query": "medieval castle siege warfare trebuchet specifications history",
+    "expected_tag": "",
+    "expected_in_top_k": 0,
+    "category": "gap"
+  },
+  {
+    "query": "quantum teleportation photon entanglement fiber optic network",
+    "expected_tag": "",
+    "expected_in_top_k": 0,
+    "category": "gap"
+  }
+]
